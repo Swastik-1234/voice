@@ -19,6 +19,7 @@ from websockets.asyncio.client import connect
 
 sys.path.insert(0, ".")
 from app.providers.tts_cartesia import CartesiaTTS  # noqa: E402
+from app.providers.tts_fallback import FallbackTTS  # noqa: E402
 
 CALLER_VOICE = "910fb75e-1d20-4840-ac63-ac6b26a71bdc"   # "Dev", male Hindi
 BACKGROUND_VOICE = "6b02ffe5-e3cb-48c0-a023-c72f85953375"  # "Sneha" - someone else talking in the room
@@ -84,7 +85,7 @@ class Room:
 
 
 async def main(mode: str, scenario: str | None, barge: bool, url: str, noisy: bool = False):
-    tts = CartesiaTTS()
+    tts = FallbackTTS(CartesiaTTS())     # Kokoro if Cartesia is out of credit
     lines = SCRIPTS[mode]
     audio = [await synth(tts, l) for l in lines]
     bg = [await synth_voice(tts, l, BACKGROUND_VOICE) for l in BACKGROUND_LINES] if noisy else []

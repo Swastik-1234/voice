@@ -104,7 +104,7 @@ async def update(llm: LLM, pb: Playbook, history: list[dict]) -> dict:
         {"role": "user", "content": f"Current JSON: {json.dumps(pb.slots, ensure_ascii=False)}\n\nConversation:\n{convo}"},
     ]
     try:
-        out = await llm.complete_json(msgs, reasoning=None)   # extraction needs no thinking
+        out = await llm.complete_json(msgs, reasoning=None, max_tokens=500)   # extraction needs no thinking
     except Exception as e:
         log.warning("state update failed: %s", e)
         return {}

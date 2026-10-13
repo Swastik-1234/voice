@@ -28,6 +28,20 @@ app = FastAPI(title="IndiaMART Voice Sales Agent")
 app.mount("/static", StaticFiles(directory=ROOT / "web"), name="static")
 
 
+@app.on_event("startup")
+async def preload_local_models():
+    """On-device models take tens of seconds to load; do it once at boot, not inside a caller's first turn."""
+    if settings.stt_provider == "whisper_local":
+        import numpy as np
+        import mlx_whisper
+        from app.providers.stt_whisper_local import MLX_THREAD
+        await asyncio.get_running_loop().run_in_executor(
+            MLX_THREAD, lambda: mlx_whisper.transcribe(np.zeros(16000, np.float32),
+                                                       path_or_hf_repo=settings.whisper_local_model, language="hi"))
+        log.info("local whisper loaded")
+    # Kokoro (local TTS + Cartesia fallback) runs as its own service: python -m app.local_tts_server
+
+
 @app.get("/")
 async def index():
     return FileResponse(ROOT / "web" / "index.html")

@@ -1,0 +1,33 @@
+{
+  "n": 4,
+  "full_qualification_rate": 0.75,
+  "product_accuracy": 1.0,
+  "quantity_accuracy": 0.75,
+  "city_accuracy": 1.0,
+  "timeline_capture": 1.0,
+  "purpose_capture": 0.75,
+  "quantity_confirmation_rate": 0.75,
+  "asr_quantity_errors_injected": 4,
+  "asr_quantity_error_recovery_rate": 0.75,
+  "handoff_accuracy": 0.5,
+  "avg_agent_turns": 7.0,
+  "avg_words_per_turn": 20.4,
+  "multi_question_turn_share": 0.393,
+  "fallback_turn_share": 0.036,
+  "judge_mean": 69.8,
+  "qualification_rate_by_trait": {
+    "busy_caller": 0.0,
+    "confusable_product": 0.5,
+    "corrects_agent": 1.0,
+    "hindi_numbers": 1.0,
+    "no_unit_first": 1.0,
+    "self_correction": 1.0,
+    "wants_human": 1.0
+  },
+  "noise": 0.25,
+  "talker": "sarvam:sarvam-105b-conversations > groq:openai/gpt-oss-20b",
+  "caller": "sarvam:sarvam-105b > groq:openai/gpt-oss-20b",
+  "state": "sarvam:sarvam-105b > groq:openai/gpt-oss-120b",
+  "judge": "sarvam:sarvam-105b > groq:openai/gpt-oss-120b",
+  "seed": 404
+}

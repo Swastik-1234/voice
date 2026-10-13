@@ -26,6 +26,29 @@ from mlx_lm.sample_utils import make_sampler
 app = FastAPI()
 STATE: dict = {}
 LOCK = threading.Lock()
+# Voice turns (stream=True) must never wait behind background JSON jobs (state tracker / judge) on a single GPU.
+_voice_waiting = [0]
+_vw_lock = threading.Lock()
+CACHES: dict[str, tuple] = {}          # one KV cache per conversation prefix (talker vs tracker don't evict each other)
+MAX_CACHES = 4
+
+
+def _acquire(priority: bool):
+    if priority:
+        with _vw_lock:
+            _voice_waiting[0] += 1
+        LOCK.acquire()
+        with _vw_lock:
+            _voice_waiting[0] -= 1
+        return
+    while True:                                  # background job: yield to any waiting voice turn
+        LOCK.acquire()
+        with _vw_lock:
+            busy = _voice_waiting[0] > 0
+        if not busy:
+            return
+        LOCK.release()
+        time.sleep(0.02)
 
 
 def _prompt(body: dict) -> str:
@@ -44,8 +67,10 @@ def _generate(body: dict):
     sampler = make_sampler(temp=float(body.get("temperature", 0.6)), top_p=0.9)
     tok = STATE["tok"]
     ids = tok.encode(_prompt(body), add_special_tokens=False)
-    with LOCK:
-        cache, cached = STATE.get("cache"), STATE.get("cached_ids", [])
+    key = str(hash(json.dumps(body["messages"][:1], sort_keys=True)))     # system prompt identifies the job
+    _acquire(priority=bool(body.get("stream")))
+    try:
+        cache, cached = CACHES.get(key, (None, []))
         common = 0
         for a, b in zip(cached, ids):
             if a != b:
@@ -59,12 +84,27 @@ def _generate(body: dict):
         STATE["prefill_saved"] = common
         print(f"prefix cache: reused {common}/{len(ids)} prompt tokens", flush=True)
         out_ids = []
+        voice = bool(body.get("stream"))
         for r in stream_generate(STATE["model"], tok, ids[common:], max_tokens=int(body.get("max_tokens") or 256),
                                  sampler=sampler, prompt_cache=cache):
             out_ids.append(r.token)
             yield r.text
+            if not voice:
+                # cooperative preemption: a background job hands the GPU to a waiting voice turn between tokens
+                # (safe: each job owns its KV cache; the generator simply pauses)
+                with _vw_lock:
+                    waiting = _voice_waiting[0] > 0
+                if waiting:
+                    LOCK.release()
+                    time.sleep(0.005)
+                    _acquire(priority=False)
         # the cache holds KV for every token it has PROCESSED; the last sampled token never went back in
-        STATE["cache"], STATE["cached_ids"] = cache, (ids + out_ids)[: cache[0].offset]
+        CACHES.pop(key, None)
+        CACHES[key] = (cache, (ids + out_ids)[: cache[0].offset])
+        while len(CACHES) > MAX_CACHES:
+            CACHES.pop(next(iter(CACHES)))
+    finally:
+        LOCK.release()
 
 
 def _chunk(cid: str, model: str, text: str | None, finish: str | None = None) -> str:

@@ -33,6 +33,7 @@ class CartesiaTTSStream(TTSStream):
         self.word_timestamps: list[tuple[str, float, float]] = []
         self.cancelled = False
         self.pushed = False
+        self.error: str | None = None
 
     def _req(self, text: str, cont: bool) -> str:
         return json.dumps({
@@ -87,6 +88,7 @@ class CartesiaTTS(TTS):
 
     def __init__(self):
         self.ws = None
+        self.out_of_credit = False
         self.streams: dict[str, CartesiaTTSStream] = {}
         self._reader: asyncio.Task | None = None
 
@@ -115,6 +117,9 @@ class CartesiaTTS(TTS):
                     s.queue.put_nowait(_DONE)
                 elif t == "error":
                     log.error("cartesia error: %s", msg)
+                    s.error = str(msg.get("error") or msg)[:200]
+                    if msg.get("status_code") == 402:
+                        self.out_of_credit = True
                     s.queue.put_nowait(_DONE)
         except Exception as e:
             log.info("cartesia reader stopped: %s", e)

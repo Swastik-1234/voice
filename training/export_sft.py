@@ -28,7 +28,8 @@ def dialogue_ok(r: dict, min_judge: int) -> bool:
 
 
 def main(paths: list[str], out: Path, min_judge: int, val_frac: float, seed: int, dpo_n: int = 400):
-    files = [f for p in paths for f in glob.glob(str(Path(p) / "dialogues.jsonl")) or glob.glob(p)]
+    files = [f for p in paths for f in (glob.glob(str(Path(p) / "dialogues.jsonl")) or glob.glob(p))
+             if Path(f).is_file()]
     dialogues = [json.loads(l) for f in files for l in open(f)]
     rng = random.Random(seed)
     kept_d, examples, viol = 0, [], Counter()

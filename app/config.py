@@ -1,6 +1,10 @@
 """Central configuration. Every provider is chosen here, so swapping
 Deepgram -> local Whisper or Groq -> a fine-tuned local model is a one-line change."""
 import os
+
+# PyTorch (Kokoro TTS) and onnxruntime (Silero VAD) each ship an OpenMP runtime; on macOS loading both in one
+# process aborts ("OMP: Error #15") unless duplicates are allowed. Must be set before either library loads.
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -31,7 +35,7 @@ class Settings:
     # Chosen by scripts/bench_llm.py (2026-10-13): Sarvam 105b-conversations had the best Hinglish (correct
     # gender agreement, natural confirmations) at 200-440 ms first token, vs Groq qwen 340-510 ms whose
     # free tier (8k tokens/min, 200k/day) we kept exhausting. Groq stays as a fallback with separate quota.
-    talker: str = os.getenv("TALKER", LOCAL_LLM if OFFLINE else "sarvam:sarvam-105b-conversations,groq:openai/gpt-oss-20b")
+    talker: str = os.getenv("TALKER", LOCAL_LLM if OFFLINE else "sarvam:sarvam-105b-conversations,groq:qwen/qwen3.8-27b,groq:openai/gpt-oss-20b")
     state_llm: str = os.getenv("STATE_LLM", LOCAL_LLM if OFFLINE else "groq:openai/gpt-oss-120b,sarvam:sarvam-105b")
     judge_llm: str = os.getenv("JUDGE_LLM", LOCAL_LLM if OFFLINE else "sarvam:sarvam-105b,groq:openai/gpt-oss-120b")
     # batch jobs (gym, data generation): Sarvam first - it limits requests/min, not tokens/min
@@ -40,6 +44,7 @@ class Settings:
     ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")
     vllm_base_url: str = os.getenv("VLLM_BASE_URL", "http://localhost:8000/v1")
     mlx_base_url: str = os.getenv("MLX_BASE_URL", "http://localhost:8081/v1")
+    local_tts_url: str = os.getenv("LOCAL_TTS_URL", "http://localhost:8082")
     whisper_local_model: str = os.getenv("WHISPER_LOCAL_MODEL", "mlx-community/whisper-large-v3-turbo")
 
     cartesia_api_key: str = os.getenv("CARTESIA_API_KEY", "")

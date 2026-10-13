@@ -180,6 +180,9 @@ class ChainLLM(LLM):
 
     @staticmethod
     def _trip(m: OpenAICompatLLM, err: str):
+        if "402" in err or "no credits" in err.lower() or "insufficient_quota" in err:
+            ChainLLM._cooldown_until[m.name] = time.time() + 3600      # out of credit: stop trying for an hour
+            return
         if "429" in err or "rate limit" in err.lower():
             daily = "per day" in err.lower() or "TPD" in err or "RPD" in err
             ChainLLM._cooldown_until[m.name] = time.time() + (1800 if daily else 30)

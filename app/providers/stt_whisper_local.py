@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -19,6 +20,8 @@ from app.providers.base import STTStream, TranscriptEvent
 
 log = logging.getLogger("stt.whisper_local")
 SR = 16000
+# MLX GPU streams are per-thread: run every decode (and the startup warm-up) on ONE dedicated thread
+MLX_THREAD = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlx-whisper")
 
 
 class WhisperLocalSTT(STTStream):
@@ -37,7 +40,7 @@ class WhisperLocalSTT(STTStream):
         self.model = settings.whisper_local_model
 
     async def start(self) -> None:
-        await asyncio.to_thread(self._decode, np.zeros(SR // 2, np.float32))    # warm up / load weights
+        pass            # weights are preloaded at server startup (app/server.py)
 
     def _decode(self, audio: np.ndarray) -> dict:
         import mlx_whisper
@@ -51,9 +54,11 @@ class WhisperLocalSTT(STTStream):
                 self.seg = np.zeros(0, np.float32)
             return
         audio, start = self.seg.copy(), self.seg_start
+        if final:   # take ownership NOW so a concurrent finalize() can't decode the same audio twice
+            self.seg = np.zeros(0, np.float32)
         async with self.lock:
             try:
-                res = await asyncio.to_thread(self._decode, audio)
+                res = await asyncio.get_running_loop().run_in_executor(MLX_THREAD, self._decode, audio)
             except Exception as e:
                 log.error("whisper failed: %s", e)
                 return
@@ -62,8 +67,8 @@ class WhisperLocalSTT(STTStream):
                  for s in res.get("segments", []) for w in s.get("words", [])]
         text = res.get("text", "").strip()
         conf = float(np.mean([w["confidence"] for w in words])) if words else 0.5
-        if final:
-            self.seg = np.zeros(0, np.float32)
+        if not final and len(self.seg) == 0:
+            return              # this interim's audio was already finalised; drop the stale interim
         await self.on_event(TranscriptEvent(text=text, is_final=final, speech_final=final, confidence=conf, words=words))
 
     async def send_audio(self, pcm16: bytes) -> None:

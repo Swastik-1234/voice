@@ -17,7 +17,8 @@ def make_stt_factory():
 def make_tts():
     if settings.tts_provider == "cartesia":
         from app.providers.tts_cartesia import CartesiaTTS
-        return CartesiaTTS()
+        from app.providers.tts_fallback import FallbackTTS
+        return FallbackTTS(CartesiaTTS())          # on-device Kokoro if Cartesia fails / runs out of credit
     if settings.tts_provider == "local":
         from app.providers.tts_local import LocalTTS
         return LocalTTS()

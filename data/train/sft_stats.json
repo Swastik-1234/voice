@@ -1,7 +1,15 @@
 {
-  "dialogues_in": 24,
-  "dialogues_kept": 5,
-  "turn_examples": 23,
-  "val_dialogues": 1,
-  "rejected_turn_violations": {}
+  "dialogues_in": 83,
+  "dialogues_kept": 56,
+  "turn_examples": 352,
+  "dpo_prompts": 325,
+  "dpo_hard_prompts": 126,
+  "val_dialogues": 3,
+  "rejected_turn_violations": {
+    "too_many_questions": 3,
+    "too_long": 32,
+    "empty": 8,
+    "wrong_readback": 5,
+    "ignored_missing_unit": 18
+  }
 }
