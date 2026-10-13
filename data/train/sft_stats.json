@@ -1,0 +1,7 @@
+{
+  "dialogues_in": 24,
+  "dialogues_kept": 5,
+  "turn_examples": 23,
+  "val_dialogues": 1,
+  "rejected_turn_violations": {}
+}

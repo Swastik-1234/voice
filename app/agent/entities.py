@@ -24,6 +24,18 @@ _NUM_WORDS = {
     "nine": 9, "ten": 10, "twelve": 12, "fifteen": 15, "twenty": 20, "twenty-five": 25, "thirty": 30,
     "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
 }
+# full Devanagari 1-99 (index = value); Hindi has a unique word for every number below 100
+HINDI_1_99 = ["", "एक", "दो", "तीन", "चार", "पाँच", "छह", "सात", "आठ", "नौ", "दस", "ग्यारह", "बारह", "तेरह", "चौदह", "पंद्रह",
+        "सोलह", "सत्रह", "अठारह", "उन्नीस", "बीस", "इक्कीस", "बाईस", "तेईस", "चौबीस", "पच्चीस", "छब्बीस", "सत्ताईस",
+        "अट्ठाईस", "उनतीस", "तीस", "इकतीस", "बत्तीस", "तैंतीस", "चौंतीस", "पैंतीस", "छत्तीस", "सैंतीस", "अड़तीस",
+        "उनतालीस", "चालीस", "इकतालीस", "बयालीस", "तैंतालीस", "चवालीस", "पैंतालीस", "छियालीस", "सैंतालीस", "अड़तालीस",
+        "उनचास", "पचास", "इक्यावन", "बावन", "तिरेपन", "चौवन", "पचपन", "छप्पन", "सत्तावन", "अट्ठावन", "उनसठ", "साठ",
+        "इकसठ", "बासठ", "तिरेसठ", "चौंसठ", "पैंसठ", "छियासठ", "सड़सठ", "अड़सठ", "उनहत्तर", "सत्तर", "इकहत्तर", "बहत्तर",
+        "तिहत्तर", "चौहत्तर", "पचहत्तर", "छिहत्तर", "सतहत्तर", "अठहत्तर", "उन्यासी", "अस्सी", "इक्यासी", "बयासी",
+        "तिरासी", "चौरासी", "पचासी", "छियासी", "सत्तासी", "अट्ठासी", "नवासी", "नब्बे", "इक्यानवे", "बानवे", "तिरानवे",
+        "चौरानवे", "पचानवे", "छियानवे", "सत्तानवे", "अट्ठानवे", "निन्यानवे"]
+_NUM_WORDS.update({w: i for i, w in enumerate(HINDI_1_99) if w})
+_NUM_WORDS.update({"पांच": 5, "छः": 6, "छे": 6, "पैंतालिस": 45})   # common spelling variants
 _FRACTIONS = {"dedh": 1.5, "डेढ़": 1.5, "dhai": 2.5, "dhaai": 2.5, "ढाई": 2.5, "half": 0.5, "aadha": 0.5, "आधा": 0.5}
 _PREFIX_MOD = {"sava": 0.25, "सवा": 0.25, "saadhe": 0.5, "sadhe": 0.5, "साढ़े": 0.5, "pone": -0.25, "पौने": -0.25}
 _MULT = {"sau": 100, "सौ": 100, "hundred": 100, "hazaar": 1000, "hazar": 1000, "हज़ार": 1000,
@@ -118,11 +130,22 @@ def to_base(value: float, unit: str | None) -> tuple[float, str | None]:
     return value, unit
 
 
+def norm_unit(u: str | None) -> str | None:
+    """'pieces' / 'pcs' / 'पीस' -> 'piece'; unknown strings pass through lower-cased."""
+    if not u:
+        return None
+    u = str(u).strip().lower()
+    return _UNIT_LOOKUP.get(u, u)
+
+
 def same_quantity(a: dict | None, b: dict | None, tol: float = 0.01) -> bool:
     if not a or not b or a.get("value") is None or b.get("value") is None:
         return False
-    va, ua = to_base(float(a["value"]), a.get("unit"))
-    vb, ub = to_base(float(b["value"]), b.get("unit"))
+    try:
+        va, ua = to_base(float(a["value"]), norm_unit(a.get("unit")))
+        vb, ub = to_base(float(b["value"]), norm_unit(b.get("unit")))
+    except (TypeError, ValueError):
+        return False
     if ua and ub and ua != ub:
         return False
     return abs(va - vb) <= tol * max(abs(va), abs(vb), 1)

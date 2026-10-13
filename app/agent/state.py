@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 
-from app.agent.entities import extract_quantities
+from app.agent.entities import extract_quantities, same_quantity
 from app.agent.knowledge import confusable_with, search_catalog
 from app.agent.playbooks import Playbook
 from app.config import settings
@@ -32,9 +32,14 @@ def hints_for_turn(pb: Playbook, user_text: str, asr_conf: float, low_conf_strea
             if other:
                 lines.append(f"WARNING: '{h['name']}' is easily confused with '{other}'. Confirm which one.")
         qs = extract_quantities(user_text)
+        prev = pb.slots.get("quantity") if isinstance(pb.slots.get("quantity"), dict) else None
         if qs:
             q = qs[0]
-            if q["unit"]:
+            if prev and pb.slots.get("confirmed_quantity") and q["unit"] and not same_quantity(q, prev):
+                # a confirmed entity never changes silently: ASR errors often surface as a "new" number later
+                lines.append(f"CONFLICT: caller earlier CONFIRMED {prev.get('value')} {prev.get('unit')}, but now we heard "
+                             f"{q['value']:g} {q['unit']}. Do not assume either; ask which one is correct.")
+            elif q["unit"]:
                 lines.append(f"Parsed quantity: {q['value']:g} {q['unit']}. Read it back to confirm.")
             else:
                 lines.append(f"Heard number {q['value']:g} but NO UNIT. Ask the unit (kg / piece / meter...).")

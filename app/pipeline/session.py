@@ -429,7 +429,8 @@ class CallSession:
             return
         self.pending_tags = TAG_RE.findall(full)
         spoken = MARKDOWN.sub("", TAG_RE.sub("", full)).strip()
-        self.history.append({"role": "assistant", "content": spoken})
+        # keep the tag in history when nothing was spoken, so no message is ever empty
+        self.history.append({"role": "assistant", "content": spoken or full.strip() or "(silence)"})
         self.transcript.append(TranscriptEntry("assistant", spoken, self.play_start or self.now(), self.play_end))
         await self.send_json({"type": "agent_text", "text": spoken, "interrupted": False})
         await self.send_json({"type": "metrics", **m.__dict__})

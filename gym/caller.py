@@ -39,5 +39,6 @@ def caller_messages(s: Scenario, dialogue: list[tuple[str, str]]) -> list[dict]:
     """dialogue: [(speaker, text)] with speaker in {"agent","caller"}; from the CALLER's point of view."""
     msgs = [{"role": "system", "content": caller_system_prompt(s)}]
     for who, text in dialogue:
-        msgs.append({"role": "user" if who == "agent" else "assistant", "content": text})
+        # an agent turn that was only a control tag is silence on the phone; providers reject empty messages
+        msgs.append({"role": "user" if who == "agent" else "assistant", "content": text.strip() or "(silence)"})
     return msgs

@@ -50,6 +50,8 @@ def check_turn(output: str, hints: str = "", turn_index: int = 1, mode: str = "b
             v.append("wrong_readback")
     if "NO UNIT" in hints and not re.search(r"\b(unit|kg|kilo|piece|meter|litre|ton|bag|box|किलो|पीस)\b", spoken, re.I):
         v.append("ignored_missing_unit")
+    if "CONFLICT:" in hints and "?" not in spoken:
+        v.append("ignored_conflict")
     if "WARNING:" in hints and "confused" in hints and "?" not in spoken:
         v.append("ignored_confusable")
     return v
