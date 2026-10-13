@@ -153,7 +153,7 @@ async def main(n: int, noise: float, judge: bool, concurrency: int, seed: int, t
     async def one(i: int, s: Scenario):
         async with sem:
             try:
-                r = await run_one(s, R, noise, seed + i)
+                r = await asyncio.wait_for(run_one(s, R, noise, seed + i), 300)   # never let one call block a batch
             except Exception as e:
                 print(f"  {s.id} FAILED: {e!r}"[:200])
                 return

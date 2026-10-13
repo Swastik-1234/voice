@@ -15,6 +15,9 @@ import re
 import time
 from typing import AsyncIterator, Awaitable, Callable
 
+import asyncio
+
+import httpx
 from openai import AsyncOpenAI
 
 from app.config import settings
@@ -23,18 +26,23 @@ from app.providers.base import LLM
 log = logging.getLogger("llm")
 
 
+# The SDK default timeout is 600 s: one stalled connection would freeze a live call. Fail fast instead and
+# let the fallback chain take over.
+TIMEOUT = httpx.Timeout(20.0, connect=5.0)
+
+
 def make_client(provider: str, max_retries: int = 2) -> AsyncOpenAI:
     if provider == "groq":
         # the SDK honours retry-after on 429s; batch jobs pass a higher max_retries
         return AsyncOpenAI(base_url="https://api.groq.com/openai/v1", api_key=settings.groq_api_key,
-                           max_retries=max_retries)
+                           max_retries=max_retries, timeout=TIMEOUT)
     if provider == "sarvam":
         return AsyncOpenAI(base_url="https://api.sarvam.ai/v1", api_key=settings.sarvam_api_key,
-                           max_retries=max_retries, default_headers={"api-subscription-key": settings.sarvam_api_key})
+                           max_retries=max_retries, default_headers={"api-subscription-key": settings.sarvam_api_key}, timeout=TIMEOUT)
     if provider == "ollama":
-        return AsyncOpenAI(base_url=settings.ollama_base_url, api_key="ollama", max_retries=max_retries)
+        return AsyncOpenAI(base_url=settings.ollama_base_url, api_key="ollama", max_retries=max_retries, timeout=TIMEOUT)
     if provider == "vllm":
-        return AsyncOpenAI(base_url=settings.vllm_base_url, api_key="vllm", max_retries=max_retries)
+        return AsyncOpenAI(base_url=settings.vllm_base_url, api_key="vllm", max_retries=max_retries, timeout=TIMEOUT)
     raise ValueError(f"unknown llm provider {provider}")
 
 
@@ -72,12 +80,20 @@ class OpenAICompatLLM(LLM):
             ch = resp.choices[0]
         return ch.message.content or ""
 
-    async def stream(self, messages, temperature: float = 0.6, max_tokens: int = 220) -> AsyncIterator[str]:
-        resp = await self.client.chat.completions.create(
+    async def stream(self, messages, temperature: float = 0.6, max_tokens: int = 220,
+                     first_token_timeout: float = 8.0) -> AsyncIterator[str]:
+        resp = await asyncio.wait_for(self.client.chat.completions.create(
             model=self.model, messages=messages, stream=True, temperature=temperature, max_tokens=max_tokens,
-            extra_body=extra_for(self.provider, self.model))
-        async for chunk in resp:
+            extra_body=extra_for(self.provider, self.model)), first_token_timeout)
+        it = resp.__aiter__()
+        first = True
+        while True:
+            try:   # a stream that goes silent mid-reply is treated as a failure, not waited on forever
+                chunk = await asyncio.wait_for(it.__anext__(), first_token_timeout if first else 10.0)
+            except StopAsyncIteration:
+                return
             if chunk.choices and chunk.choices[0].delta.content:
+                first = False
                 yield chunk.choices[0].delta.content
 
     async def complete_json(self, messages, temperature: float = 0.0, max_tokens: int = 1500,
