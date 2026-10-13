@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sales Voice Agent</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span> Sales Voice Agent <small>Hinglish · real-time · trainable</small></div>
+  <div id="providers" class="muted"></div>
+</header>
+
+<main>
+  <section class="left">
+    <div class="card controls">
+      <div class="modes" id="modes">
+        <button data-mode="trainer" class="active">🎯 Trainer<small>AI plays the customer · you sell</small></button>
+        <button data-mode="seller_pitch">💼 Seller pitch<small>AI sells a package</small></button>
+        <button data-mode="buyer_qualification">📦 Buyer qualification<small>AI qualifies an enquiry</small></button>
+      </div>
+      <div class="row">
+        <select id="scenario"></select>
+        <button id="callBtn" class="primary">Start call</button>
+      </div>
+      <p class="muted tip">Use headphones for the cleanest barge-in. Speak Hindi, English or Hinglish.</p>
+    </div>
+
+    <div class="card call">
+      <div class="callhead">
+        <div id="orb" class="orb idle"></div>
+        <div>
+          <div id="title">No call</div>
+          <div id="status" class="muted">idle</div>
+        </div>
+        <div id="timer" class="muted">00:00</div>
+      </div>
+      <div id="transcript"></div>
+      <div id="partial" class="partial"></div>
+    </div>
+  </section>
+
+  <section class="right">
+    <div class="card">
+      <h3>Live state <span id="sentiment" class="pill"></span></h3>
+      <div id="meters"></div>
+      <pre id="slots">{}</pre>
+    </div>
+    <div class="card">
+      <h3>Latency <span class="muted" id="latSummary"></span></h3>
+      <div id="latency"></div>
+    </div>
+    <div class="card">
+      <h3>Events</h3>
+      <ul id="events"></ul>
+    </div>
+  </section>
+</main>
+
+<section id="scorecard" class="card hidden"></section>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

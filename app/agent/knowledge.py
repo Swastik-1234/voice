@@ -1,0 +1,112 @@
+"""Domain knowledge: a mini product catalogue (stand-in for IndiaMART's Search API + category tree),
+seller packages, and an objection-handling library.
+
+NOTE: package names follow IndiaMART's public naming, but prices/lead counts here are
+ILLUSTRATIVE demo values, not official pricing. The agent is instructed never to quote
+anything that is not in this file.
+"""
+from __future__ import annotations
+
+from rapidfuzz import fuzz, process
+
+CATALOG = [
+    # name, category, aliases (Hinglish / Devanagari / common mishearings), qualifying specs to ask
+    {"name": "PVC Pipe", "category": "Pipes & Fittings", "aliases": ["pvc pipe", "पीवीसी पाइप", "pvc paip", "plastic pipe"],
+     "specs": ["diameter (inch/mm)", "pressure class (kg/cm2)", "length per piece", "brand preference"], "units": ["meter", "piece"]},
+    {"name": "PPR Pipe", "category": "Pipes & Fittings", "aliases": ["ppr pipe", "पीपीआर पाइप", "ppr paip"],
+     "specs": ["diameter (mm)", "PN rating", "hot/cold water use"], "units": ["meter", "piece"]},
+    {"name": "MS Pipe", "category": "Steel & Metal", "aliases": ["ms pipe", "mild steel pipe", "एमएस पाइप", "iron pipe"],
+     "specs": ["diameter", "thickness (mm)", "ERW/seamless"], "units": ["kg", "tonne", "meter"]},
+    {"name": "SS Pipe", "category": "Steel & Metal", "aliases": ["ss pipe", "stainless steel pipe", "एसएस पाइप", "steel pipe 304"],
+     "specs": ["grade (304/316)", "diameter", "thickness"], "units": ["kg", "meter"]},
+    {"name": "TMT Bar", "category": "Construction Material", "aliases": ["tmt bar", "tmt saria", "sariya", "सरिया", "rod", "टीएमटी"],
+     "specs": ["diameter (8/10/12/16 mm)", "grade (Fe500/Fe550)", "brand"], "units": ["kg", "tonne"]},
+    {"name": "Cement", "category": "Construction Material", "aliases": ["cement", "सीमेंट", "siment", "opc", "ppc"],
+     "specs": ["type (OPC 43/53, PPC)", "brand"], "units": ["bag", "tonne"]},
+    {"name": "Capacitor", "category": "Electrical", "aliases": ["capacitor", "कैपेसिटर", "condenser", "capicitor"],
+     "specs": ["capacitance (uF / kVAR)", "voltage", "use (motor/power factor correction)"], "units": ["piece"]},
+    {"name": "Air Compressor", "category": "Industrial Machinery", "aliases": ["compressor", "air compressor", "कंप्रेसर", "kompressor"],
+     "specs": ["HP", "tank capacity (litre)", "single/three phase", "reciprocating/screw"], "units": ["piece"]},
+    {"name": "Industrial Sewing Machine", "category": "Industrial Machinery", "aliases": ["sewing machine", "silai machine", "सिलाई मशीन", "juki machine"],
+     "specs": ["type (lockstitch/overlock/flatlock)", "motor (clutch/servo)", "brand"], "units": ["piece"]},
+    {"name": "Electrical Wire", "category": "Electrical", "aliases": ["wire", "cable", "तार", "taar", "house wire"],
+     "specs": ["size (sq mm)", "copper/aluminium", "FR/FRLS", "coil length"], "units": ["meter", "roll"]},
+    {"name": "LED Panel Light", "category": "Electrical", "aliases": ["led panel", "panel light", "led light", "एलईडी"],
+     "specs": ["wattage", "size", "colour temperature", "round/square"], "units": ["piece", "box"]},
+    {"name": "Solar Panel", "category": "Solar", "aliases": ["solar panel", "solar plate", "सोलर पैनल", "solar"],
+     "specs": ["wattage", "mono/poly/bifacial", "DCR/non-DCR", "brand"], "units": ["piece"]},
+    {"name": "Cotton Fabric", "category": "Textiles", "aliases": ["cotton fabric", "kapda", "कपड़ा", "cotton cloth", "grey fabric"],
+     "specs": ["GSM", "width", "dyed/printed/grey", "count"], "units": ["meter", "kg"]},
+    {"name": "Corrugated Box", "category": "Packaging", "aliases": ["corrugated box", "carton box", "गत्ते का डिब्बा", "packaging box"],
+     "specs": ["size (LxWxH)", "ply (3/5/7)", "printing"], "units": ["piece"]},
+    {"name": "HDPE Bag", "category": "Packaging", "aliases": ["hdpe bag", "pp bag", "woven bag", "bori", "बोरी"],
+     "specs": ["size", "GSM", "laminated/unlaminated", "printing"], "units": ["piece", "kg"]},
+    {"name": "Basmati Rice", "category": "Agriculture & Food", "aliases": ["basmati", "rice", "chawal", "चावल", "बासमती"],
+     "specs": ["variety (1121/1509/Pusa)", "sella/steam/raw", "packing size"], "units": ["kg", "quintal", "tonne"]},
+    {"name": "Turmeric Powder", "category": "Agriculture & Food", "aliases": ["turmeric", "haldi", "हल्दी", "haldi powder"],
+     "specs": ["curcumin %", "packing", "organic/regular"], "units": ["kg"]},
+    {"name": "Office Chair", "category": "Furniture", "aliases": ["office chair", "chair", "kursi", "कुर्सी", "revolving chair"],
+     "specs": ["type (mesh/leather/executive)", "armrest", "budget per piece"], "units": ["piece"]},
+    {"name": "CCTV Camera", "category": "Security", "aliases": ["cctv", "camera", "सीसीटीवी", "security camera"],
+     "specs": ["resolution (MP)", "IP/analog", "indoor/outdoor", "with DVR/NVR"], "units": ["piece", "set"]},
+    {"name": "Diesel Generator", "category": "Power", "aliases": ["generator", "dg set", "genset", "जनरेटर"],
+     "specs": ["kVA rating", "silent/open", "brand"], "units": ["piece"]},
+]
+
+# Pairs that ASR / buyers mix up. The agent must confirm explicitly when one of these is heard.
+CONFUSABLE = [("PVC Pipe", "PPR Pipe"), ("Capacitor", "Air Compressor"), ("MS Pipe", "SS Pipe"),
+              ("tonne", "kg"), ("Cotton Fabric", "Electrical Wire")]
+
+SELLER_PACKAGES = [  # illustrative
+    {"name": "Mini Dynamic Catalog (MDC)", "price_inr_per_year": 35000, "buyleads_per_week": 10,
+     "highlights": ["own product catalogue page", "visible in search", "lead manager app"]},
+    {"name": "TrustSEAL", "price_inr_per_year": 55000, "buyleads_per_week": 20,
+     "highlights": ["verified-supplier badge", "higher buyer trust and response", "everything in MDC"]},
+    {"name": "Star Supplier", "price_inr_per_year": 95000, "buyleads_per_week": 50,
+     "highlights": ["priority listing in category", "star badge", "dedicated account manager"]},
+    {"name": "Leading Supplier", "price_inr_per_year": 160000, "buyleads_per_week": 70,
+     "highlights": ["top placement in city+category", "max BuyLeads", "premium support"]},
+]
+
+OBJECTIONS = {
+    "price_too_high": "Acknowledge, then reframe as cost per lead/order: e.g. 20 BuyLeads a week ~ 1000 a year; one converted order often covers the year. Offer the smaller plan instead of discounting.",
+    "bad_lead_quality_before": "Empathise, ask which category and what went wrong. Explain lead filtering by category/city/quantity and buyer verification; offer to set lead preferences together.",
+    "no_time_busy": "Respect it: ask for a specific callback slot (day + time) and confirm it. Never push for more than 20 seconds.",
+    "already_on_other_platform": "Don't attack competitors. Ask what results they get there; position IndiaMART as an additional channel with the largest B2B buyer base.",
+    "need_to_think_discuss_partner": "Agree, summarise the 2 benefits that mattered to them, and book a follow-up with the decision maker.",
+    "send_details_on_whatsapp": "Agree to send on WhatsApp, but first ask one qualifying question so the follow-up is relevant.",
+}
+
+
+def search_catalog(query: str, limit: int = 3) -> list[dict]:
+    """Fuzzy search over names and aliases (the role IndiaMART's Search API plays for VANI)."""
+    choices = {}
+    for item in CATALOG:
+        for a in [item["name"].lower(), *item["aliases"]]:
+            choices[a] = item
+    hits = process.extract(query.lower(), list(choices), scorer=fuzz.WRatio, limit=limit * 3)
+    seen, out = set(), []
+    for alias, score, _ in hits:
+        it = choices[alias]
+        if it["name"] in seen:
+            continue
+        seen.add(it["name"])
+        out.append({**it, "score": round(score)})
+        if len(out) == limit:
+            break
+    return out
+
+
+def confusable_with(product: str) -> str | None:
+    for a, b in CONFUSABLE:
+        if product == a:
+            return b
+        if product == b:
+            return a
+    return None
+
+
+def keyterms() -> list[str]:
+    """Domain vocabulary pushed to the STT for keyword boosting."""
+    terms = [c["name"] for c in CATALOG] + ["IndiaMART", "TrustSEAL", "BuyLead", "kilogram", "quintal", "tonne"]
+    return terms

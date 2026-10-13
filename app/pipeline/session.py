@@ -1,0 +1,415 @@
+"""CallSession - the orchestrator. One instance per live call.
+
+        mic PCM ──► VAD (local, every 32 ms) ──► speech segments, barge-in trigger
+            └─────► STT (streaming)        ──► partial / final transcripts
+   turn loop (every 40 ms): enough silence for WHAT was said? ──► commit user turn
+   reply task: hints ─► LLM stream ─► phrase chunker ─► TTS stream ─► speaker
+                                                     (cancellable at any moment = barge-in)
+
+States: LISTENING -> THINKING (LLM running, no audio yet) -> SPEAKING -> LISTENING
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Awaitable, Callable
+
+from app.agent import state as call_state
+from app.agent.knowledge import keyterms
+from app.agent.playbooks import Playbook
+from app.config import settings
+from app.pipeline.recorder import Recorder
+from app.pipeline.turn import silence_budget_ms
+from app.pipeline.vad import SileroVAD
+from app.providers.base import LLM, TTS, STTStream, TranscriptEvent
+
+log = logging.getLogger("session")
+
+FRAME_MS = 32
+TAG_RE = re.compile(r"\[\[([A-Z_]+)\]\]")
+PHRASE_END = re.compile(r"([.!?।]+[\"')]?\s)|(,\s)")
+BACKCHANNEL = {"haan", "haa", "ha", "ji", "hmm", "hm", "ok", "okay", "achha", "accha", "theek", "hai", "han",
+               "हाँ", "हां", "जी", "हम्म", "ओके", "अच्छा", "ठीक", "है", "yes", "yeah", "right"}
+
+
+@dataclass
+class TurnMetrics:
+    turn: int
+    endpoint_ms: float = 0          # last voice -> we decided the turn ended
+    llm_ttft_ms: float = 0          # turn commit -> first LLM token
+    tts_ttfb_ms: float = 0          # first text sent to TTS -> first audio byte
+    voice_to_voice_ms: float = 0    # caller stops speaking -> agent audio starts (what humans feel)
+    interrupted: bool = False
+
+
+@dataclass
+class TranscriptEntry:
+    role: str          # "user" (human on the mic) | "assistant" (AI)
+    text: str
+    t_start: float
+    t_end: float
+    asr_confidence: float | None = None
+    interrupted: bool = False
+    words: list = field(default_factory=list)
+
+
+class CallSession:
+    def __init__(self, pb: Playbook, stt_factory: Callable[..., STTStream], tts: TTS, llm: LLM,
+                 send_json: Callable[[dict], Awaitable[None]], send_audio: Callable[[bytes], Awaitable[None]]):
+        self.id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+        self.pb, self.tts, self.llm = pb, tts, llm
+        self.send_json, self.send_audio_out = send_json, send_audio
+        self.stt = stt_factory(self._on_transcript, keyterms=keyterms())
+        self.vad = SileroVAD()
+        self.rec = Recorder()
+
+        self.state = "listening"
+        self.t0 = time.monotonic()
+        self.history: list[dict] = []
+        self.transcript: list[TranscriptEntry] = []
+        self.metrics: list[TurnMetrics] = []
+        self.events: list[dict] = []
+        self.user_segments: list[list[float]] = []     # VAD speech segments [start, end] (s)
+        self.agent_segments: list[list[float]] = []    # agent audio played [start, end] (s)
+
+        # user-turn buffer
+        self.finals: list[str] = []
+        self.final_confs: list[float] = []
+        self.final_words: list[dict] = []
+        self.interim = ""
+        self.turn_start: float | None = None
+        self.low_conf_streak = 0
+
+        # voice activity
+        self.in_speech = False
+        self.speech_run_ms = 0
+        self.silence_run_ms = 0
+        self.last_voice = 0.0
+        self.mic_seconds = 0.0
+        self.mic_offset: float | None = None      # call-time when the first mic frame arrived
+
+        # current reply
+        self.reply_task: asyncio.Task | None = None
+        self.tts_stream = None
+        self.play_start: float | None = None      # call-time (s) when current reply audio began
+        self.play_end: float = 0.0                # call-time (s) when queued audio finishes playing
+        self.pending_tags: list[str] = []
+        self.ended = False
+        self._turn_loop: asyncio.Task | None = None
+        self._state_tasks: set[asyncio.Task] = set()
+
+    # ------------------------------------------------------------------ helpers
+    def now(self) -> float:
+        return time.monotonic() - self.t0
+
+    async def _set_state(self, s: str):
+        if s != self.state:
+            self.state = s
+            await self.send_json({"type": "state", "state": s})
+
+    async def _event(self, kind: str, **detail):
+        e = {"t": round(self.now(), 2), "kind": kind, **detail}
+        self.events.append(e)
+        await self.send_json({"type": "event", **e})
+
+    # ------------------------------------------------------------------ lifecycle
+    async def start(self):
+        await self.stt.start()
+        self.history.append({"role": "system", "content": self.pb.system_prompt()})
+        await self.send_json({"type": "ready", "call_id": self.id, "mode": self.pb.id, "title": self.pb.title,
+                              "ai_role": self.pb.ai_role, "slots": self.pb.slots})
+        self._turn_loop = asyncio.create_task(self._turn_loop_fn())
+        if self.pb.opening:
+            await self._set_state("thinking")
+            self.reply_task = asyncio.create_task(self._speak(self.pb.opening, metrics=None))
+
+    async def stop(self, reason: str = "user_ended"):
+        if self.ended:
+            return
+        self.ended = True
+        await self._event("call_ended", reason=reason)
+        if self.reply_task and not self.reply_task.done():
+            self.reply_task.cancel()
+        if self._turn_loop:
+            self._turn_loop.cancel()
+        await self.stt.close()
+        for t in list(self._state_tasks):
+            try:
+                await asyncio.wait_for(t, 5)
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------ audio in
+    async def on_audio(self, pcm16: bytes):
+        if self.ended:
+            return
+        if self.mic_offset is None:
+            self.mic_offset = self.now()
+            self.rec.user_offset = self.mic_offset
+        self.rec.add_user(pcm16)
+        await self.stt.send_audio(pcm16)
+        for p in self.vad.process(pcm16):
+            self.mic_seconds += FRAME_MS / 1000
+            t = self.mic_now()
+            if p >= settings.vad_threshold:
+                self.speech_run_ms += FRAME_MS
+                self.silence_run_ms = 0
+                self.last_voice = t
+                if not self.in_speech and self.speech_run_ms >= 96:
+                    self.in_speech = True
+                    self.user_segments.append([t - self.speech_run_ms / 1000, t])
+                    if self.turn_start is None:
+                        self.turn_start = t - self.speech_run_ms / 1000
+                if self.in_speech:
+                    self.user_segments[-1][1] = t
+                await self._maybe_barge_in()
+            else:
+                self.silence_run_ms += FRAME_MS
+                if self.silence_run_ms >= 200:
+                    self.speech_run_ms = 0
+                    self.in_speech = False
+
+    async def _maybe_barge_in(self):
+        if self.state == "speaking" and self.speech_run_ms >= settings.bargein_min_speech_ms:
+            await self._interrupt("barge_in")
+        elif self.state == "thinking" and self.speech_run_ms >= settings.bargein_min_speech_ms:
+            # We committed the turn too early; the caller was still talking. Undo and keep listening.
+            await self._interrupt("premature_endpoint")
+
+    # ------------------------------------------------------------------ transcripts in
+    async def _on_transcript(self, ev: TranscriptEvent):
+        if ev.is_final:
+            if ev.text:
+                self.finals.append(ev.text)
+                self.final_confs.append(ev.confidence)
+                self.final_words += ev.words
+            self.interim = ""
+        else:
+            self.interim = ev.text
+        await self.send_json({"type": "user_partial", "text": self._turn_text()})
+
+    def _turn_text(self) -> str:
+        return " ".join(self.finals + ([self.interim] if self.interim else [])).strip()
+
+    def _clear_turn(self):
+        self.finals, self.final_confs, self.final_words, self.interim, self.turn_start = [], [], [], "", None
+
+    # ------------------------------------------------------------------ end-of-turn
+    async def _turn_loop_fn(self):
+        while not self.ended:
+            await asyncio.sleep(0.04)
+            try:
+                await self._tick()
+            except Exception:
+                log.exception("turn loop")
+
+    async def _tick(self):
+        # finish "speaking" when the client has played out all queued audio
+        if self.state in ("speaking", "thinking") and self.reply_task and self.reply_task.done() \
+                and self.now() >= self.play_end:
+            await self._on_reply_played()
+            return
+        if self.state != "listening" or self.in_speech:
+            return
+        text = self._turn_text()
+        if not text:
+            return
+        silence_ms = (self.mic_now() - self.last_voice) * 1000
+        if silence_ms < silence_budget_ms(text):
+            return
+        if self.interim:  # ask STT to flush the in-progress segment, wait briefly for it
+            await self.stt.finalize()
+            for _ in range(10):
+                await asyncio.sleep(0.03)
+                if not self.interim:
+                    break
+            if self.interim:            # take the interim as-is rather than stall
+                self.finals.append(self.interim)
+                self.final_confs.append(0.8)
+                self.interim = ""
+        await self._commit_turn(silence_ms)
+
+    async def _commit_turn(self, endpoint_ms: float):
+        text = " ".join(self.finals).strip()
+        if not text:
+            self._clear_turn()
+            return
+        conf = sum(self.final_confs) / len(self.final_confs) if self.final_confs else 1.0
+        self.low_conf_streak = self.low_conf_streak + 1 if conf < call_state.LOW_ASR_CONF else 0
+        entry = TranscriptEntry("user", text, self.turn_start or self.last_voice, self.last_voice, round(conf, 3),
+                                words=self.final_words)
+        self.transcript.append(entry)
+        self.history.append({"role": "user", "content": text})
+        await self.send_json({"type": "user_final", "text": text, "confidence": round(conf, 2)})
+        self._clear_turn()
+
+        m = TurnMetrics(turn=len(self.metrics) + 1, endpoint_ms=round(endpoint_ms))
+        self.metrics.append(m)
+        hints = call_state.hints_for_turn(self.pb, text, conf, self.low_conf_streak)
+        self._spawn_state_update()
+        await self._set_state("thinking")
+        self.reply_task = asyncio.create_task(self._reply(hints, m, t_last_voice=self.last_voice))
+
+    def _spawn_state_update(self):
+        async def run():
+            out = await call_state.update(self.llm, self.pb, self.history)
+            if out:
+                await self.send_json({"type": "slots", "slots": self.pb.slots,
+                                      "confidence": out.get("understanding_confidence"),
+                                      "sentiment": out.get("sentiment"), "needs_human": out.get("needs_human")})
+        t = asyncio.create_task(run())
+        self._state_tasks.add(t)
+        t.add_done_callback(self._state_tasks.discard)
+
+    # ------------------------------------------------------------------ reply generation
+    async def _reply(self, hints: str, m: TurnMetrics, t_last_voice: float):
+        t_commit = time.monotonic()
+        msgs = self.history + [{"role": "system", "content": hints}]
+        self.tts_stream = await self.tts.new_stream(self.pb.voice_id, "hi")
+        audio_task = asyncio.create_task(self._pump_audio(self.tts_stream, m, t_last_voice))
+        full, buf, first_tok, first_push = "", "", None, None
+        try:
+            async for tok in self.llm.stream(msgs):
+                if first_tok is None:
+                    first_tok = time.monotonic()
+                    m.llm_ttft_ms = round((first_tok - t_commit) * 1000)
+                full += tok
+                buf += tok
+                # don't speak tags; hold back a partial "[[" until we know
+                if "[[" in buf and "]]" not in buf[buf.index("[["):]:
+                    continue
+                buf = TAG_RE.sub("", buf)
+                while True:
+                    mt = PHRASE_END.search(buf)
+                    if not mt or (mt.group(2) and mt.end() < 25):   # don't split on very early commas
+                        break
+                    phrase, buf = buf[: mt.end()], buf[mt.end():]
+                    if first_push is None:
+                        first_push = time.monotonic()
+                        self.tts_stream.first_push = first_push
+                    await self.tts_stream.push_text(phrase)
+            buf = TAG_RE.sub("", buf).strip()
+            if buf:
+                if first_push is None:
+                    self.tts_stream.first_push = time.monotonic()
+                await self.tts_stream.push_text(buf)
+            await self.tts_stream.end_text()
+            await audio_task
+        except asyncio.CancelledError:
+            audio_task.cancel()
+            raise
+        except Exception as e:
+            log.exception("reply failed")
+            audio_task.cancel()
+            await self._event("error", detail=str(e)[:200])
+            return
+        self.pending_tags = TAG_RE.findall(full)
+        spoken = TAG_RE.sub("", full).strip()
+        self.history.append({"role": "assistant", "content": spoken})
+        self.transcript.append(TranscriptEntry("assistant", spoken, self.play_start or self.now(), self.play_end))
+        await self.send_json({"type": "agent_text", "text": spoken, "interrupted": False})
+        await self.send_json({"type": "metrics", **m.__dict__})
+
+    async def _speak(self, text: str, metrics: TurnMetrics | None):
+        """Speak fixed text (the opening line), still streamed and interruptible."""
+        self.tts_stream = await self.tts.new_stream(self.pb.voice_id, "hi")
+        self.tts_stream.first_push = time.monotonic()
+        await self.tts_stream.push_text(text)
+        await self.tts_stream.end_text()
+        await self._pump_audio(self.tts_stream, metrics, None)
+        self.history.append({"role": "assistant", "content": text})
+        self.transcript.append(TranscriptEntry("assistant", text, self.play_start or 0, self.play_end))
+        await self.send_json({"type": "agent_text", "text": text, "interrupted": False})
+
+    async def _pump_audio(self, stream, m: TurnMetrics | None, t_last_voice: float | None):
+        first = True
+        async for chunk in stream.audio():
+            now = self.now()
+            if first:
+                first = False
+                self.play_start = max(now, self.play_end)
+                self.play_end = self.play_start
+                self.agent_segments.append([self.play_start, self.play_start])
+                if m is not None:
+                    m.tts_ttfb_ms = round((time.monotonic() - getattr(stream, "first_push", time.monotonic())) * 1000)
+                    if t_last_voice is not None:
+                        m.voice_to_voice_ms = round((self.now() - t_last_voice) * 1000)
+                await self._set_state("speaking")
+            dur = len(chunk) / 2 / settings.tts_sample_rate
+            self.rec.add_agent(self.play_end, chunk, settings.tts_sample_rate)
+            self.play_end += dur
+            self.agent_segments[-1][1] = self.play_end
+            await self.send_audio_out(chunk)
+
+    def mic_now(self) -> float:
+        """Call-time of the newest mic audio processed (user events live on this clock)."""
+        return (self.mic_offset or 0.0) + self.mic_seconds
+
+    async def _on_reply_played(self):
+        # a 1-2 word "haan/hmm" said while the agent spoke is a backchannel, not a new turn
+        words = self._turn_text().lower().replace(".", " ").replace(",", " ").split()
+        if words and len(words) <= 2 and all(w in BACKCHANNEL for w in words):
+            self._clear_turn()
+        await self._set_state("listening")
+        tags, self.pending_tags = self.pending_tags, []
+        for tag in tags:
+            await self._event(tag.lower())
+        if "END_CALL" in tags or "HANDOFF" in tags:
+            await self.send_json({"type": "agent_hangup", "reason": tags[0].lower()})
+
+    # ------------------------------------------------------------------ barge-in
+    async def _interrupt(self, reason: str):
+        was = self.state
+        if self.reply_task and not self.reply_task.done():
+            self.reply_task.cancel()
+        if self.tts_stream:
+            await self.tts_stream.cancel()
+        await self.send_json({"type": "clear"})        # client drops queued audio instantly
+        if was == "speaking":
+            played = max(0.0, self.now() - (self.play_start or self.now()))
+            heard = self.tts_stream.spoken_text_until(played) if self.tts_stream else ""
+            # the model must only remember what the caller actually HEARD
+            self.history.append({"role": "assistant", "content": (heard + " —").strip()})
+            self.transcript.append(TranscriptEntry("assistant", heard, self.play_start or 0, self.now(), interrupted=True))
+            if self.agent_segments:
+                self.agent_segments[-1][1] = self.now()
+            await self.send_json({"type": "agent_text", "text": heard, "interrupted": True})
+            if self.metrics:
+                self.metrics[-1].interrupted = True
+        elif was == "thinking":
+            # restore the prematurely-committed user text so the continuation is appended to it
+            if self.history and self.history[-1]["role"] == "user":
+                prev = self.history.pop()["content"]
+                self.transcript.pop()
+                self.finals.insert(0, prev)
+                self.final_confs.insert(0, 1.0)
+                if self.metrics:
+                    self.metrics.pop()
+        self.play_end = self.now()
+        self.pending_tags = []
+        await self._event(reason)
+        await self._set_state("listening")
+
+    # ------------------------------------------------------------------ persistence
+    def to_record(self) -> dict:
+        return {
+            "call_id": self.id, "mode": self.pb.id, "title": self.pb.title, "ai_role": self.pb.ai_role,
+            "context": self.pb.context, "slots": self.pb.slots, "duration_s": round(self.now(), 2),
+            "transcript": [e.__dict__ for e in self.transcript],
+            "metrics": [m.__dict__ for m in self.metrics], "events": self.events,
+            "user_segments": self.user_segments, "agent_segments": self.agent_segments,
+            "providers": {"stt": settings.stt_provider, "llm": f"{settings.llm_provider}:{settings.llm_model}",
+                          "tts": settings.tts_provider},
+        }
+
+    def save(self) -> dict:
+        settings.calls_dir.mkdir(parents=True, exist_ok=True)
+        rec = self.to_record()
+        rec["audio"] = str(self.rec.save(settings.calls_dir / f"{self.id}.wav").name)
+        (settings.calls_dir / f"{self.id}.json").write_text(json.dumps(rec, ensure_ascii=False, indent=2))
+        return rec

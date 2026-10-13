@@ -1,0 +1,125 @@
+"""Deterministic quantity + unit parsing for Hinglish / Devanagari / English.
+
+IndiaMART names "misunderstood quantities" as a top failure of its voice bot. We never let the
+LLM be the only thing that turns "dhai hazaar kilo" into a number: this parser is used by the
+live state tracker, the post-call audit and the evals, so all three agree.
+"""
+from __future__ import annotations
+
+import re
+
+_NUM_WORDS = {
+    # roman Hindi
+    "ek": 1, "do": 2, "teen": 3, "char": 4, "chaar": 4, "paanch": 5, "panch": 5, "paach": 5,
+    "chhe": 6, "chhah": 6, "che": 6, "saat": 7, "aath": 8, "nau": 9, "das": 10, "gyarah": 11,
+    "barah": 12, "baarah": 12, "pandrah": 15, "bees": 20, "pachchis": 25, "pachees": 25, "tees": 30,
+    "chalis": 40, "chaalis": 40, "pachas": 50, "pachaas": 50, "saath": 60, "sattar": 70, "assi": 80,
+    "nabbe": 90,
+    # Devanagari
+    "एक": 1, "दो": 2, "तीन": 3, "चार": 4, "पाँच": 5, "पांच": 5, "छह": 6, "छः": 6, "सात": 7, "आठ": 8,
+    "नौ": 9, "दस": 10, "ग्यारह": 11, "बारह": 12, "पंद्रह": 15, "बीस": 20, "पच्चीस": 25, "तीस": 30,
+    "चालीस": 40, "पचास": 50, "साठ": 60, "सत्तर": 70, "अस्सी": 80, "नब्बे": 90,
+    # English
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+    "nine": 9, "ten": 10, "twelve": 12, "fifteen": 15, "twenty": 20, "twenty-five": 25, "thirty": 30,
+    "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+}
+_FRACTIONS = {"dedh": 1.5, "डेढ़": 1.5, "dhai": 2.5, "dhaai": 2.5, "ढाई": 2.5, "half": 0.5, "aadha": 0.5, "आधा": 0.5}
+_PREFIX_MOD = {"sava": 0.25, "सवा": 0.25, "saadhe": 0.5, "sadhe": 0.5, "साढ़े": 0.5, "pone": -0.25, "पौने": -0.25}
+_MULT = {"sau": 100, "सौ": 100, "hundred": 100, "hazaar": 1000, "hazar": 1000, "हज़ार": 1000,
+         "हजार": 1000, "thousand": 1000, "k": 1000, "lakh": 100000, "lac": 100000, "लाख": 100000,
+         "crore": 10**7, "करोड़": 10**7}
+
+UNITS = {
+    "kg": ["kg", "kgs", "kilo", "kilos", "kilogram", "kilograms", "किलो", "किलोग्राम"],
+    "tonne": ["ton", "tons", "tonne", "tonnes", "mt", "टन"],
+    "quintal": ["quintal", "quintals", "क्विंटल"],
+    "gram": ["gram", "grams", "gm", "g", "ग्राम"],
+    "piece": ["piece", "pieces", "pcs", "pc", "nos", "units", "unit", "पीस", "नग"],
+    "dozen": ["dozen", "दर्जन"],
+    "meter": ["meter", "meters", "metre", "metres", "mtr", "m", "मीटर"],
+    "feet": ["feet", "foot", "ft", "फीट"],
+    "litre": ["litre", "litres", "liter", "liters", "ltr", "l", "लीटर"],
+    "box": ["box", "boxes", "carton", "cartons", "डिब्बा"],
+    "bag": ["bag", "bags", "bori", "बोरी", "बैग"],
+    "roll": ["roll", "rolls", "रोल"],
+    "set": ["set", "sets", "सेट"],
+    "sqft": ["sqft", "sq ft", "square feet"],
+}
+_UNIT_LOOKUP = {alias: canon for canon, aliases in UNITS.items() for alias in aliases}
+# for comparing "2 tonne" vs "2000 kg" in the audit
+_BASE = {"kg": ("kg", 1), "tonne": ("kg", 1000), "quintal": ("kg", 100), "gram": ("kg", 0.001),
+         "piece": ("piece", 1), "dozen": ("piece", 12), "meter": ("meter", 1), "feet": ("meter", 0.3048)}
+
+_TOKEN = re.compile(r"\d+(?:[.,]\d+)*|[\wऀ-ॿ\-]+", re.UNICODE)
+
+
+def _words_to_number(tokens: list[str]) -> tuple[float | None, int]:
+    """Parse a number starting at tokens[0]. Returns (value, tokens_consumed)."""
+    total, current, i, seen = 0.0, 0.0, 0, False
+    mod = 0.0
+    while i < len(tokens):
+        t = tokens[i].lower()
+        if re.fullmatch(r"\d+(?:,\d{2,3})*(?:\.\d+)?", t):
+            current += float(t.replace(",", ""))
+            seen = True
+        elif t in _NUM_WORDS:
+            current += _NUM_WORDS[t]
+            seen = True
+        elif t in _FRACTIONS:
+            current += _FRACTIONS[t]
+            seen = True
+        elif t in _PREFIX_MOD and not seen:
+            mod = _PREFIX_MOD[t]
+        elif t in _MULT and (seen or mod):
+            base = current if current else 1
+            base += mod
+            mod = 0.0
+            if _MULT[t] >= 1000:
+                total += base * _MULT[t]
+                current = 0.0
+            else:
+                current = base * _MULT[t]
+            seen = True
+        else:
+            break
+        i += 1
+    if not seen:
+        return None, 0
+    return total + current + mod, i
+
+
+def extract_quantities(text: str) -> list[dict]:
+    """All "<number> <unit>" mentions, e.g. 'dhai hazaar kilo' -> {'value': 2500, 'unit': 'kg'}."""
+    toks = _TOKEN.findall(text)
+    out, i = [], 0
+    while i < len(toks):
+        val, n = _words_to_number(toks[i:])
+        if val is None:
+            i += 1
+            continue
+        unit = None
+        if i + n < len(toks):
+            unit = _UNIT_LOOKUP.get(toks[i + n].lower())
+            if unit is None and i + n + 1 < len(toks):          # "sq ft"
+                unit = _UNIT_LOOKUP.get(f"{toks[i+n]} {toks[i+n+1]}".lower())
+        out.append({"value": val, "unit": unit, "raw": " ".join(toks[i:i + n + (1 if unit else 0)])})
+        i += n + (1 if unit else 0)
+    return out
+
+
+def to_base(value: float, unit: str | None) -> tuple[float, str | None]:
+    if unit in _BASE:
+        b, f = _BASE[unit]
+        return value * f, b
+    return value, unit
+
+
+def same_quantity(a: dict | None, b: dict | None, tol: float = 0.01) -> bool:
+    if not a or not b or a.get("value") is None or b.get("value") is None:
+        return False
+    va, ua = to_base(float(a["value"]), a.get("unit"))
+    vb, ub = to_base(float(b["value"]), b.get("unit"))
+    if ua and ub and ua != ub:
+        return False
+    return abs(va - vb) <= tol * max(abs(va), abs(vb), 1)

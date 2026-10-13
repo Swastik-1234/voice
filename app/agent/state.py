@@ -1,0 +1,82 @@
+"""Structured call state.
+
+hints_for_turn()  - runs in the LATENCY PATH, so it is local and ~1 ms: catalogue fuzzy-match, quantity
+                    parsing, confusable-product warnings, low-ASR-confidence warning.
+update()          - runs in the BACKGROUND after each user turn: a small LLM fills the slot JSON
+                    (lead fields / objections / persona meters) + a confidence score that drives handoff.
+"""
+from __future__ import annotations
+
+import json
+import logging
+
+from app.agent.entities import extract_quantities
+from app.agent.knowledge import confusable_with, search_catalog
+from app.agent.playbooks import Playbook
+from app.config import settings
+from app.providers.base import LLM
+
+log = logging.getLogger("state")
+
+LOW_ASR_CONF = 0.70
+
+
+def hints_for_turn(pb: Playbook, user_text: str, asr_conf: float, low_conf_streak: int) -> str:
+    lines = [f"CALL STATE (live, private): {json.dumps(pb.slots, ensure_ascii=False)}"]
+    if pb.id == "buyer_qualification":
+        hits = [h for h in search_catalog(user_text) if h["score"] >= 80]
+        if hits:
+            h = hits[0]
+            lines.append(f"Catalogue match for what caller just said: {h['name']} -> ask about {', '.join(h['specs'][:2])}.")
+            other = confusable_with(h["name"])
+            if other:
+                lines.append(f"WARNING: '{h['name']}' is easily confused with '{other}'. Confirm which one.")
+        qs = extract_quantities(user_text)
+        if qs:
+            q = qs[0]
+            if q["unit"]:
+                lines.append(f"Parsed quantity: {q['value']:g} {q['unit']}. Read it back to confirm.")
+            else:
+                lines.append(f"Heard number {q['value']:g} but NO UNIT. Ask the unit (kg / piece / meter...).")
+    if asr_conf < LOW_ASR_CONF:
+        lines.append(f"Speech recognition confidence was low ({asr_conf:.2f}). Politely confirm what you heard.")
+    if low_conf_streak >= 2 and pb.ai_role == "agent":
+        lines.append("You have failed to understand twice. Offer a WhatsApp follow-up or a human colleague ([[WHATSAPP]] / [[HANDOFF]]).")
+    return "\n".join(lines)
+
+
+_UPDATE_INSTRUCTIONS = {
+    "buyer_qualification": """Update the buyer lead JSON from the conversation. Fields: product (catalogue name), specs (object),
+quantity {"value": number, "unit": str} or null, city, timeline, purpose, confirmed_quantity (true only if the buyer
+explicitly agreed to a read-back), confirmed_product.""",
+    "seller_pitch": """Update the seller sales JSON. Fields: products, current_lead_sources, monthly_enquiries, pain_points (list),
+recommended_package, objections_raised (list of: price_too_high, bad_lead_quality_before, no_time_busy,
+already_on_other_platform, need_to_think_discuss_partner, send_details_on_whatsapp), next_step.""",
+    "trainer": """You are scoring how the CUSTOMER persona (assistant role) feels about the sales rep (user role).
+Fields: interest (0-100), patience (0-100), hidden_objection_uncovered (bool), budget_uncovered (bool),
+real_need_uncovered (bool), outcome ("ongoing" | "converted" | "hung_up" | "stalled").
+Raise interest for good discovery and relevant value; drop patience for long monologues, early price pitch, ignoring what was said.""",
+}
+
+
+async def update(llm: LLM, pb: Playbook, history: list[dict]) -> dict:
+    convo = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in history[-12:] if m["role"] != "system")
+    extra = ""
+    if pb.id == "trainer":
+        extra = f"\nPersona hidden info for scoring: {json.dumps(pb.context['hidden'], ensure_ascii=False)}"
+    msgs = [
+        {"role": "system", "content": _UPDATE_INSTRUCTIONS[pb.id] + extra +
+         '\nReturn JSON: {"slots": {...all fields...}, "understanding_confidence": 0-1, '
+         '"needs_human": bool, "sentiment": "positive|neutral|negative|angry"}'},
+        {"role": "user", "content": f"Current JSON: {json.dumps(pb.slots, ensure_ascii=False)}\n\nConversation:\n{convo}"},
+    ]
+    try:
+        out = await llm.complete_json(msgs, model=settings.llm_fast_model)
+    except Exception as e:
+        log.warning("state update failed: %s", e)
+        return {}
+    slots = out.get("slots") or {}
+    for k in pb.slots:
+        if k in slots and slots[k] not in (None, "", [], {}):
+            pb.slots[k] = slots[k]
+    return out

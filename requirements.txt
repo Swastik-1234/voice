@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+websockets>=14
+numpy
+httpx
+python-dotenv
+pydantic
+onnxruntime
+soundfile
+rapidfuzz
+openai

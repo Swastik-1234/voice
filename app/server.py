@@ -1,0 +1,113 @@
+"""FastAPI server: serves the web client and one WebSocket per call.
+
+WebSocket protocol
+  client -> server : JSON {"type":"start","mode":..,"scenario":..} | binary PCM16 16 kHz mic | JSON {"type":"end"}
+  server -> client : binary PCM16 24 kHz agent audio | JSON events (ready, state, user_partial, user_final,
+                     agent_text, slots, metrics, event, clear, agent_hangup, call_saved, scorecard)
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from app.agent.playbooks import catalogue_of_modes, make_playbook
+from app.analysis import scorecard
+from app.config import ROOT, settings
+from app.pipeline.session import CallSession
+from app.providers import make_judge_llm, make_llm, make_stt_factory, make_tts
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+log = logging.getLogger("server")
+
+app = FastAPI(title="IndiaMART Voice Sales Agent")
+app.mount("/static", StaticFiles(directory=ROOT / "web"), name="static")
+
+
+@app.get("/")
+async def index():
+    return FileResponse(ROOT / "web" / "index.html")
+
+
+@app.get("/api/modes")
+async def modes():
+    return {"modes": catalogue_of_modes(),
+            "providers": {"stt": settings.stt_provider, "llm": f"{settings.llm_provider}:{settings.llm_model}",
+                          "tts": settings.tts_provider}}
+
+
+@app.get("/api/calls")
+async def calls():
+    out = []
+    for p in sorted(settings.calls_dir.glob("*.json"), reverse=True):
+        if p.name.endswith(".score.json"):
+            continue
+        r = json.loads(p.read_text())
+        out.append({"call_id": r["call_id"], "title": r["title"], "duration_s": r["duration_s"]})
+    return out
+
+
+@app.get("/api/calls/{call_id}")
+async def call(call_id: str):
+    p = settings.calls_dir / f"{call_id}.json"
+    if not p.exists():
+        raise HTTPException(404)
+    s = settings.calls_dir / f"{call_id}.score.json"
+    return {"call": json.loads(p.read_text()), "scorecard": json.loads(s.read_text()) if s.exists() else None}
+
+
+@app.websocket("/ws")
+async def ws_call(ws: WebSocket):
+    await ws.accept()
+    start = json.loads(await ws.receive_text())
+    pb = make_playbook(start.get("mode", "buyer_qualification"), start.get("scenario"))
+    send_lock = asyncio.Lock()
+
+    async def send_json(d: dict):
+        async with send_lock:
+            try:
+                await ws.send_text(json.dumps(d, ensure_ascii=False))
+            except Exception:
+                pass
+
+    async def send_audio(b: bytes):
+        async with send_lock:
+            try:
+                await ws.send_bytes(b)
+            except Exception:
+                pass
+
+    tts = make_tts()
+    session = CallSession(pb, make_stt_factory(), tts, make_llm(), send_json, send_audio)
+    await session.start()
+    log.info("call %s started: %s", session.id, pb.title)
+    try:
+        while True:
+            msg = await ws.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+            if msg.get("bytes"):
+                await session.on_audio(msg["bytes"])
+            elif msg.get("text"):
+                if json.loads(msg["text"]).get("type") == "end":
+                    break
+    except WebSocketDisconnect:
+        pass
+    finally:
+        await session.stop()
+        await tts.close()
+        rec = session.save()
+        await send_json({"type": "call_saved", "call_id": session.id})
+        log.info("call %s saved (%.1fs)", session.id, rec["duration_s"])
+        if len(rec["transcript"]) >= 2:
+            card = await scorecard.build(make_judge_llm(), rec)
+            (settings.calls_dir / f"{session.id}.score.json").write_text(json.dumps(card, ensure_ascii=False, indent=2))
+            await send_json({"type": "scorecard", **card})
+        try:
+            await ws.close()
+        except Exception:
+            pass
