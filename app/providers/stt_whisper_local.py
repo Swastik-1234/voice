@@ -87,7 +87,8 @@ class WhisperLocalSTT(STTStream):
         if self.in_speech and self.silence_ms >= 350:            # pause -> final for this segment
             self.in_speech = False
             asyncio.create_task(self._emit(final=True))
-        elif self.in_speech and self.audio_s - self.last_interim_at >= 0.8 and not self.lock.locked():
+        elif settings.whisper_interim and self.in_speech and self.audio_s - self.last_interim_at >= 0.8 \
+                and not self.lock.locked():
             self.last_interim_at = self.audio_s
             asyncio.create_task(self._emit(final=False))
 

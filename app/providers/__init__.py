@@ -32,6 +32,8 @@ def make_llm(on_fallback=None):
 
 
 def make_state_llm():
+    if settings.state_llm == "none":
+        return None
     from app.providers.llm_openai import chain
     return chain(settings.state_llm, max_retries=2)
 

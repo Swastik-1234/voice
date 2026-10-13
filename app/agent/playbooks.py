@@ -17,14 +17,32 @@ AGENT_VOICE = "a81fccdc-5595-4dfc-ae76-4de6a515b8a2"    # Cartesia "Meera" (Hind
 MALE_VOICE = "910fb75e-1d20-4840-ac63-ac6b26a71bdc"     # Cartesia "Dev" (Hindi, warm male)
 OLDER_MALE_VOICE = "4877b818-c7fe-4c89-b1cf-eadf8e23da72"  # Cartesia "Rohan"
 
-VOICE_RULES = """VOICE RULES (this is a phone call, not chat):
+_VOICE_RULES = """VOICE RULES (this is a phone call, not chat):
 - Speak natural Hinglish the way Indian business callers do; mirror the caller's language mix.
-- Write Hindi words in Roman script (e.g. "aapko kitni quantity chahiye?"). No emojis, no markdown, no lists.
+- {SCRIPT_RULE} No emojis, no markdown, no lists.
 - Keep every turn SHORT: one brief acknowledgement + ONE question, max ~20 words. Phone callers hate monologues.
-- Numbers: write as digits with unit ("500 kg", "2 tonne", "35,000 rupees").
+- {NUMBER_RULE}
 - Never invent facts, prices, suppliers or promises that are not in your knowledge.
 - Output ONLY the words you say aloud. Never narrate, summarise or describe the conversation
   (no "The user said...", no notes, no English commentary). CALL STATE messages are private hints."""
+
+# The script must match the TTS voice: Cartesia reads Roman Hinglish naturally, but Kokoro's Hindi voice
+# pronounces only Devanagari as Hindi (Roman text comes out with an English accent).
+SCRIPTS = {
+    "roman": ('Write Hindi words in Roman script (e.g. "aapko kitni quantity chahiye?").',
+              'Numbers: write as digits with unit ("500 kg", "2 tonne", "35,000 rupees").'),
+    "devanagari": ('Write EVERYTHING in Devanagari script, including English words, product names and units '
+                   '(e.g. "जी, आपको कितने पीवीसी पाइप चाहिए, किलो में या पीस में?"). Never use Latin letters.',
+                   'Numbers: write them as Hindi words in Devanagari with the unit ("पाँच सौ किलो", "ढाई हज़ार मीटर").'),
+}
+
+
+def voice_rules(script: str = "roman") -> str:
+    s, n = SCRIPTS.get(script, SCRIPTS["roman"])
+    return _VOICE_RULES.replace("{SCRIPT_RULE}", s).replace("{NUMBER_RULE}", n)
+
+
+VOICE_RULES = voice_rules("roman")
 
 
 @dataclass
@@ -36,6 +54,7 @@ class Playbook:
     slots: dict                     # structured state schema with defaults
     opening: str | None             # what the AI says first; None = human speaks first
     context: dict = field(default_factory=dict)  # scenario details (enquiry, persona...)
+    script: str = "roman"           # "roman" for Cartesia, "devanagari" for the on-device Kokoro voice
 
     def system_prompt(self) -> str:
         return BUILDERS[self.id](self)
@@ -77,7 +96,7 @@ ESCALATION (end your reply with exactly one tag when needed; tags are not spoken
 
 CATEGORIES WE COVER: {cat}. Ask the key specs given in the CALL STATE hint. Never quote prices (you are not a seller).
 
-{VOICE_RULES}"""
+{voice_rules(pb.script)}"""
 
 
 # --------------------------------------------------------------------------------------------
@@ -118,7 +137,7 @@ OBJECTION PLAYBOOK:
 TAGS (end reply with one if needed, not spoken): [[WHATSAPP]] send details/payment link, [[CALLBACK]] callback booked,
 [[HANDOFF]] wants a human/manager, [[END_CALL]] conversation over.
 
-{VOICE_RULES}"""
+{voice_rules(pb.script)}"""
 
 
 # --------------------------------------------------------------------------------------------
@@ -187,7 +206,7 @@ next step (payment link / meeting) and end with [[END_CALL]].
 PACKAGES the rep may mention (you vaguely know these exist):
 {_packages_text()}
 
-{VOICE_RULES}"""
+{voice_rules(pb.script)}"""
 
 
 BUILDERS = {"buyer_qualification": _buyer_prompt, "seller_pitch": _seller_pitch_prompt, "trainer": _trainer_prompt}
@@ -226,3 +245,29 @@ def catalogue_of_modes() -> dict:
         "seller_pitch": [{"id": s["seller_name"], "label": f"{s['seller_name']} · {s['business']}"} for s in SELLER_LEADS],
         "trainer": [{"id": p["id"], "label": f"{p['name']} · {p['difficulty']}"} for p in TRAINER_PERSONAS],
     }
+
+
+# Devanagari openings for the on-device voice (see SCRIPTS above)
+_DEV_NAMES = {"Suresh ji": "सुरेश जी", "Anita ji": "अनीता जी", "Imran bhai": "इमरान भाई", "Rakesh ji": "राकेश जी",
+              "Priya ji": "प्रिया जी", "Ramesh ji": "रमेश जी", "Gurpreet ji": "गुरप्रीत जी"}
+_DEV_ENQUIRY = {"PVC pipe price": "पीवीसी पाइप के रेट", "silai machine for factory": "फैक्ट्री के लिए सिलाई मशीन",
+                "grey fabric bulk": "ग्रे फैब्रिक", "capacitor for cement plant": "सीमेंट प्लांट के लिए कैपेसिटर",
+                "solar panel 5kw": "पाँच किलोवाट सोलर पैनल"}
+
+
+def use_script(pb: Playbook, script: str) -> Playbook:
+    """Switch a playbook to the script the active TTS voice can pronounce (also rewrites the opening line)."""
+    pb.script = script
+    if script != "devanagari":
+        return pb
+    c = pb.context
+    if pb.id == "buyer_qualification":
+        name = _DEV_NAMES.get(c.get("buyer_name"), c.get("buyer_name", ""))
+        enq = _DEV_ENQUIRY.get(c.get("enquiry"), c.get("enquiry", ""))
+        pb.opening = f"नमस्ते {name}, मैं आशा बोल रही हूँ इंडियामार्ट से। आपने अभी {enq} के लिए इन्क्वायरी की थी, दो मिनट बात कर सकते हैं?"
+    elif pb.id == "seller_pitch":
+        name = _DEV_NAMES.get(c.get("seller_name"), c.get("seller_name", ""))
+        pb.opening = f"नमस्ते {name}, मैं आशा, इंडियामार्ट से। आपने हमारे पेड प्लान्स में इंटरेस्ट दिखाया था, क्या अभी दो मिनट बात हो सकती है?"
+    elif pb.id == "trainer":
+        pb.opening = "हाँ, हेलो? कौन बोल रहा है?"
+    return pb

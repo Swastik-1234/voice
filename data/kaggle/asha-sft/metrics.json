@@ -2,7 +2,7 @@
   "base": "unsloth/Qwen3-4B-Instruct-2507",
   "train_examples": 325,
   "val_examples": 27,
-  "train_loss": 0.5523708295531389,
-  "eval_loss": 1.2837766408920288,
-  "minutes": 113.3
+  "train_loss": 0.4569780790224308,
+  "eval_loss": 0.493025541305542,
+  "minutes": 64.6
 }

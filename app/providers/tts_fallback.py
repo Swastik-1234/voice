@@ -76,7 +76,7 @@ class FallbackTTS(TTS):
 
     async def new_stream(self, voice_id: str, language: str = "hi") -> FallbackTTSStream:
         primary = None
-        if not getattr(self.cloud, "out_of_credit", False):
+        if not type(self.cloud).out_of_credit:
             try:
                 primary = await self.cloud.new_stream(voice_id, language)
             except Exception as e:

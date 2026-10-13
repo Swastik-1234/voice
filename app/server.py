@@ -40,6 +40,34 @@ async def preload_local_models():
                                                        path_or_hf_repo=settings.whisper_local_model, language="hi"))
         log.info("local whisper loaded")
     # Kokoro (local TTS + Cartesia fallback) runs as its own service: python -m app.local_tts_server
+    await probe_providers()
+
+
+async def probe_providers():
+    """Ping every cloud provider once at boot. Out-of-credit / bad-key providers are tripped in the circuit
+    breaker immediately, so no live call pays a failed round-trip to discover it."""
+    from app.providers.llm_openai import ChainLLM, chain
+    talker = chain(settings.talker, max_retries=0)
+
+    async def ping(m):
+        if m.provider in ("mlx", "ollama", "vllm"):
+            return
+        try:
+            await m.complete([{"role": "user", "content": "hi"}], max_tokens=1, timeout=8)
+            log.info("provider ok: %s", m.name)
+        except Exception as e:
+            ChainLLM._trip(m, str(e))
+            log.warning("provider unavailable at boot: %s (%s)", m.name, str(e)[:90])
+    await asyncio.gather(*[ping(m) for m in talker.members])
+    if settings.tts_provider == "cartesia":
+        from app.providers.tts_cartesia import CartesiaTTS
+        c = CartesiaTTS()
+        try:
+            await c.connect()
+            await c.close()
+            log.info("provider ok: cartesia")
+        except Exception as e:
+            log.warning("cartesia unavailable at boot (%s); voice = on-device Kokoro, Devanagari script", str(e)[:80])
 
 
 @app.get("/")

@@ -36,7 +36,8 @@ class Settings:
     # gender agreement, natural confirmations) at 200-440 ms first token, vs Groq qwen 340-510 ms whose
     # free tier (8k tokens/min, 200k/day) we kept exhausting. Groq stays as a fallback with separate quota.
     talker: str = os.getenv("TALKER", LOCAL_LLM if OFFLINE else "sarvam:sarvam-105b-conversations,groq:qwen/qwen3.8-27b,groq:openai/gpt-oss-20b")
-    state_llm: str = os.getenv("STATE_LLM", LOCAL_LLM if OFFLINE else "groq:openai/gpt-oss-120b,sarvam:sarvam-105b")
+    # on-device: no background LLM state tracker (one laptop GPU is reserved for the reply; local hints still run)
+    state_llm: str = os.getenv("STATE_LLM", "none" if OFFLINE else "groq:openai/gpt-oss-120b,sarvam:sarvam-105b")
     judge_llm: str = os.getenv("JUDGE_LLM", LOCAL_LLM if OFFLINE else "sarvam:sarvam-105b,groq:openai/gpt-oss-120b")
     # batch jobs (gym, data generation): Sarvam first - it limits requests/min, not tokens/min
     gym_caller_llm: str = os.getenv("GYM_CALLER_LLM", "sarvam:sarvam-105b,groq:openai/gpt-oss-20b")
@@ -46,6 +47,8 @@ class Settings:
     mlx_base_url: str = os.getenv("MLX_BASE_URL", "http://localhost:8081/v1")
     local_tts_url: str = os.getenv("LOCAL_TTS_URL", "http://localhost:8082")
     whisper_local_model: str = os.getenv("WHISPER_LOCAL_MODEL", "mlx-community/whisper-large-v3-turbo")
+    # live re-decoding while the caller speaks: nice partial captions, but it hogs a laptop GPU shared with the LLM
+    whisper_interim: bool = os.getenv("WHISPER_INTERIM", "0") == "1"
 
     cartesia_api_key: str = os.getenv("CARTESIA_API_KEY", "")
     cartesia_model: str = os.getenv("CARTESIA_MODEL", "sonic-3")

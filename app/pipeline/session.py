@@ -23,7 +23,7 @@ from typing import Awaitable, Callable
 
 from app.agent import state as call_state
 from app.agent.knowledge import keyterms
-from app.agent.playbooks import Playbook
+from app.agent.playbooks import Playbook, use_script
 from app.config import settings
 from app.pipeline.recorder import Recorder
 from app.pipeline.turn import silence_budget_ms
@@ -42,6 +42,15 @@ PHRASE_END = re.compile(r"([.!?।]+[\"')]?\s)|(,\s)")
 BACKCHANNEL = {"haan", "haa", "ha", "ji", "hmm", "hm", "ok", "okay", "achha", "accha", "theek", "hai", "han",
                "हाँ", "हां", "जी", "हम्म", "ओके", "अच्छा", "ठीक", "है", "yes", "yeah", "right",
                "boliye", "bolo", "bataiye", "बोलिए", "बोलो", "बताइए"}
+
+
+def speaks_devanagari_only(tts) -> bool:
+    """True when replies will be voiced by on-device Kokoro (local mode, or Cartesia out of credit)."""
+    from app.providers.tts_cartesia import CartesiaTTS
+    from app.providers.tts_local import LocalTTS
+    if isinstance(tts, LocalTTS):
+        return True
+    return type(tts).__name__ == "FallbackTTS" and CartesiaTTS.out_of_credit
 
 
 MIN_WORD_CONF = 0.4   # words below this are usually noise hallucinations ("Carro, carro" from a fan)
@@ -85,7 +94,9 @@ class CallSession:
                  state_llm: LLM | None = None):
         self.id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         self.pb, self.tts, self.llm = pb, tts, llm
-        self.state_llm = state_llm or llm      # background tracker may use a different (cloud) model
+        if speaks_devanagari_only(tts):
+            use_script(pb, "devanagari")
+        self.state_llm = state_llm             # background tracker (None = disabled)
         if hasattr(llm, "on_fallback"):
             llm.on_fallback = lambda detail: self._event("llm_fallback", detail=detail)
         self.send_json, self.send_audio_out = send_json, send_audio
@@ -375,7 +386,7 @@ class CallSession:
         self.reply_task = asyncio.create_task(self._reply(hints, m, t_last_voice=self.last_voice))
 
     def _spawn_state_update(self):
-        if self._state_tasks:          # one in flight is enough; the next turn will catch up
+        if self._state_tasks or self.state_llm is None:     # one in flight is enough / disabled on-device
             return
 
         async def run():
@@ -411,7 +422,9 @@ class CallSession:
                 buf = TAG_RE.sub("", buf)
                 while True:
                     mt = PHRASE_END.search(buf)
-                    if not mt or (mt.group(2) and mt.end() < 25):   # don't split on very early commas
+                    # the FIRST phrase may break at an early comma so audio starts sooner; later ones need 25+ chars
+                    min_comma = 2 if first_push is None else 25     # "जी," alone is fine to speak first
+                    if not mt or (mt.group(2) and mt.end() < min_comma):
                         break
                     phrase, buf = buf[: mt.end()], buf[mt.end():]
                     if NARRATION.match(phrase):

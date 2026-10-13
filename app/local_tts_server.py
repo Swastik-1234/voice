@@ -26,7 +26,13 @@ def pipeline():
     if "p" not in PIPE:
         sys.modules.setdefault("spacy", types.ModuleType("spacy"))   # English G2P only; unused for Hindi
         from kokoro import KPipeline
-        PIPE["p"] = KPipeline(lang_code="h", repo_id="hexgrad/Kokoro-82M")
+        import os
+        import torch
+        # CPU, not MPS: on UNSEEN phrases (every real reply) MPS recompiles per input shape -> median 1.9 s vs
+        # 0.58 s on CPU (8 threads). A repeated-sentence benchmark had wrongly suggested MPS was 2x faster.
+        device = os.getenv("KOKORO_DEVICE", "cpu")
+        torch.set_num_threads(int(os.getenv("KOKORO_THREADS", "8")))
+        PIPE["p"] = KPipeline(lang_code="h", repo_id="hexgrad/Kokoro-82M", device=device)
     return PIPE["p"]
 
 

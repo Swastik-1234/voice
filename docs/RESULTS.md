@@ -61,12 +61,34 @@ samples began with leaked special tokens** (`</tool_call>`).
   **pre-training assertion that decodes the trained-on tokens** and aborts if they aren't exactly the
   agent's replies. After 10 steps of the fixed run: no leaked tokens, 5/8 clean vs 2/8 for the base model.
 
-**v2 (full run):** _in progress_
+**v2 (full run):** see section 7.
 
 ## 5. On-device latency (Apple M4, 16 GB)
 | Component | Measured |
 |---|---|
 | Qwen3-4B (MLX 4-bit), first token, cold prompt | 2.5 s |
 | ... with KV prefix cache across turns (~85% of tokens reused) | **0.7 s** |
-| Kokoro-82M Hindi TTS, real-time factor | 0.24 |
+| Kokoro-82M Hindi TTS on **unseen** phrases: CPU (8 threads) median | **0.58 s** (short "जी," 0.34 s) |
+| ... on Apple GPU (MPS) | 1.9 s (recompiles per input shape) |
 | Whisper-turbo (MLX), per utterance | ~1.0 s |
+
+**Benchmark lesson:** an early test repeated one sentence and showed MPS as "2x faster". With realistic,
+never-seen phrases MPS was 3x *slower*. Benchmarks now use varied inputs.
+
+## 6. Running with both premium providers out of credit (Sarvam + Cartesia)
+At boot the server probes every provider. Out-of-credit ones are skipped for an hour, the talker falls to Groq
+qwen-27B, and the voice falls to on-device Kokoro with replies generated **in Devanagari** (Kokoro pronounces
+Roman Hinglish with an English accent).
+
+| Simulated call, median | Before fixes | After |
+|---|---|---|
+| Caller stops → agent speaks | 4.7 s | **1.7 s** |
+| TTS first audio | 1.7-2.9 s | **0.35-0.47 s** |
+| LLM first token | 1.8 s (failed Sarvam attempt first) | **0.29-0.64 s** |
+
+## 7. SFT v2 (fixed)
+| Held-out turns (27) | Base Qwen3-4B | SFT v1 (broken) | **SFT v2** |
+|---|---|---|---|
+| Clean replies (all rules incl. leaked tokens) | 74% | 0% | **100%** |
+| Eval loss | – | 1.28 | **0.49** |
+| Leaked-token samples among 600 DPO candidates | – | 80% | **0%** |

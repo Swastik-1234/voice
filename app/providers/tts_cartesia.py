@@ -85,20 +85,28 @@ class CartesiaTTSStream(TTSStream):
 
 class CartesiaTTS(TTS):
     """Holds one WebSocket per call and routes incoming messages to the right reply stream."""
+    out_of_credit = False        # class-level: once Cartesia says 402, every later call skips it straight away
 
     def __init__(self):
         self.ws = None
-        self.out_of_credit = False
         self.streams: dict[str, CartesiaTTSStream] = {}
         self._reader: asyncio.Task | None = None
 
     async def connect(self):
         q = urlencode({"cartesia_version": settings.cartesia_version})
-        self.ws = await connect(f"wss://api.cartesia.ai/tts/websocket?{q}",
+        try:
+            self.ws = await self._connect(q)
+        except Exception as e:
+            if "402" in str(e):
+                CartesiaTTS.out_of_credit = True
+            raise
+        self._reader = asyncio.create_task(self._read_loop())
+
+    async def _connect(self, q):
+        return await connect(f"wss://api.cartesia.ai/tts/websocket?{q}",
                                 additional_headers={"X-API-Key": settings.cartesia_api_key,
                                                     "Cartesia-Version": settings.cartesia_version},
-                                max_size=None)
-        self._reader = asyncio.create_task(self._read_loop())
+                             max_size=None)
 
     async def _read_loop(self):
         try:
@@ -119,7 +127,7 @@ class CartesiaTTS(TTS):
                     log.error("cartesia error: %s", msg)
                     s.error = str(msg.get("error") or msg)[:200]
                     if msg.get("status_code") == 402:
-                        self.out_of_credit = True
+                        CartesiaTTS.out_of_credit = True
                     s.queue.put_nowait(_DONE)
         except Exception as e:
             log.info("cartesia reader stopped: %s", e)
