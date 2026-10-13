@@ -1,0 +1,8 @@
+{
+  "base": "unsloth/Qwen3-4B-Instruct-2507",
+  "train_examples": 18,
+  "val_examples": 5,
+  "train_loss": 1.408008337020874,
+  "eval_loss": 1.2939943075180054,
+  "minutes": 3.5
+}

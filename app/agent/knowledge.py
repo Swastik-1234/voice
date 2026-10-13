@@ -112,6 +112,7 @@ CITIES = ["Indore", "Ludhiana", "Surat", "Nagpur", "Pune", "Delhi", "Mumbai", "A
 
 def keyterms(extra: list[str] | None = None) -> list[str]:
     """Domain vocabulary pushed to the STT for keyword boosting (products, units, cities, names on this call)."""
-    terms = (extra or []) + [c["name"] for c in CATALOG] + ["IndiaMART", "TrustSEAL", "BuyLead", "kilogram",
-                                                             "quintal", "tonne"] + CITIES
+    # Generic words are NOT boosted: boosting "Pipe" made the STT hear "पीस" (piece) as "Pipe" 27/150 times.
+    names = [c["name"] for c in CATALOG if "pipe" not in c["name"].lower()] + ["PVC", "PPR", "piece", "पीस"]
+    terms = (extra or []) + names + ["IndiaMART", "TrustSEAL", "BuyLead", "kilogram", "quintal", "tonne"] + CITIES
     return list(dict.fromkeys(terms))[:50]

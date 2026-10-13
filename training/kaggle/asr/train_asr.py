@@ -1,0 +1,222 @@
+"""Kaggle (T4) job: fine-tune Whisper large-v3-turbo (LoRA) for Hinglish B2B buyer speech.
+
+Targets IndiaMART's #1 reported voice-bot failure - misheard quantities ("dhai hazaar" -> 3,000 / 20,000 /
+5,000 in our own live calls) - plus similar-sounding product names and city names.
+
+Train audio: synthesised HERE with open TTS (Kokoro Hindi voices, + MMS Hindi if available), then augmented
+             (speed, noise, telephone band-limit). Labels: Deepgram-style mixed script with digits.
+Test audio : Cartesia voices (different engine + unseen speakers), synthesised on the laptop, in the dataset.
+Metrics    : WER/CER + entity accuracy (quantity value+unit, product, city) for base vs fine-tuned.
+
+Dataset files: utterances_train.jsonl, test_audio/manifest.jsonl, test_audio/*.wav, entities.py
+"""
+import glob
+import json
+import os
+import random
+import subprocess
+import sys
+import time
+
+subprocess.run("apt-get -qq update && apt-get -qq install -y espeak-ng > /dev/null", shell=True)
+subprocess.run([sys.executable, "-m", "pip", "install", "-q", "peft", "jiwer", "soundfile", "librosa"], check=True)
+# Kokoro pins python<3.13 but is pure Python; Kaggle ships 3.13. Try anyway, fall back to MMS-only if it fails.
+subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--ignore-requires-python", "kokoro==0.9.4", "misaki[en]==0.9.4"])
+
+import numpy as np  # noqa: E402
+import soundfile as sf  # noqa: E402
+import torch  # noqa: E402
+import librosa  # noqa: E402
+import jiwer  # noqa: E402
+
+QUICK = os.environ.get("QUICK", "0") == "1"
+OUT = "/kaggle/working"
+SR = 16000
+rng = random.Random(0)
+np_rng = np.random.default_rng(0)
+t0 = time.time()
+data_dir = os.path.dirname(glob.glob("/kaggle/input/**/utterances_train.jsonl", recursive=True)[0])
+sys.path.insert(0, data_dir)
+from entities import extract_quantities, same_quantity  # noqa: E402  (same parser as the live agent)
+
+train_rows = [json.loads(l) for l in open(f"{data_dir}/utterances_train.jsonl")][: 60 if QUICK else None]
+test_rows = [json.loads(l) for l in open(f"{data_dir}/test_audio/manifest.jsonl")][: 20 if QUICK else None]
+print("train utterances:", len(train_rows), "| test clips:", len(test_rows), "| gpu:", torch.cuda.get_device_name(0))
+
+# ------------------------------------------------------------------ 1. synthesise training speech
+KOKORO_VOICES = ["hf_alpha", "hf_beta", "hm_omega", "hm_psi"]
+try:
+    from kokoro import KPipeline
+    kokoro = KPipeline(lang_code="h")
+    kokoro_tts_probe = [a for _, _, a in kokoro("नमस्ते", voice="hf_alpha")]
+    print("kokoro OK")
+except Exception as e:
+    kokoro = None
+    print("Kokoro unavailable, MMS-only:", repr(e)[:300])
+
+
+def kokoro_tts(text: str, voice: str) -> np.ndarray:
+    chunks = [a for _, _, a in kokoro(text, voice=voice)]
+    audio = np.concatenate([c.numpy() if hasattr(c, "numpy") else c for c in chunks])
+    return librosa.resample(audio.astype(np.float32), orig_sr=24000, target_sr=SR)
+
+
+mms = None
+try:
+    from transformers import AutoTokenizer, VitsModel
+    mms_tok = AutoTokenizer.from_pretrained("facebook/mms-tts-hin")
+    mms = VitsModel.from_pretrained("facebook/mms-tts-hin").to("cuda").eval()
+except Exception as e:
+    print("MMS-TTS unavailable:", e)
+
+
+@torch.no_grad()
+def mms_tts(text: str) -> np.ndarray:
+    ids = mms_tok(text, return_tensors="pt").to("cuda")
+    wav = mms(**ids).waveform[0].float().cpu().numpy()
+    return librosa.resample(wav, orig_sr=mms.config.sampling_rate, target_sr=SR)
+
+
+def augment(x: np.ndarray) -> np.ndarray:
+    """Pitch shift (speaker variety), speed perturbation, telephone channel (8 kHz band-limit), noise, gain."""
+    if kokoro is None or rng.random() < 0.3:
+        x = librosa.effects.pitch_shift(x, sr=SR, n_steps=rng.uniform(-4, 4))
+    if rng.random() < 0.7:
+        x = librosa.effects.time_stretch(x, rate=rng.uniform(0.88, 1.12))
+    if rng.random() < 0.5:
+        x = librosa.resample(librosa.resample(x, orig_sr=SR, target_sr=8000), orig_sr=8000, target_sr=SR)
+    if rng.random() < 0.7:
+        snr = rng.uniform(8, 30)
+        p = np.mean(x ** 2) + 1e-9
+        x = x + np_rng.normal(0, np.sqrt(p / 10 ** (snr / 10)), len(x))
+    x = x * rng.uniform(0.5, 1.2)
+    return np.clip(x, -1, 1).astype(np.float32)
+
+
+train_audio = []
+for i, r in enumerate(train_rows):
+    try:
+        use_mms = mms is not None and (kokoro is None or rng.random() < 0.2)
+        a = mms_tts(r["spoken"]) if use_mms else kokoro_tts(r["spoken"], KOKORO_VOICES[i % len(KOKORO_VOICES)])
+        train_audio.append((augment(a), r["label"]))
+    except Exception as e:
+        print("tts failed:", r["id"], e)
+    if i % 200 == 0:
+        print(f"synth {i}/{len(train_rows)}  {time.time() - t0:.0f}s")
+os.makedirs(f"{OUT}/samples", exist_ok=True)
+for k, (a, lab) in enumerate(train_audio[:5]):            # a few samples to listen to
+    sf.write(f"{OUT}/samples/train_{k}.wav", a, SR)
+print("synthesised:", len(train_audio), f"in {time.time() - t0:.0f}s", "| kokoro:", kokoro is not None, "| mms:", mms is not None)
+if not train_audio:
+    raise SystemExit("no training audio could be synthesised")
+
+# ------------------------------------------------------------------ 2. Whisper + LoRA
+from peft import LoraConfig, get_peft_model  # noqa: E402
+from transformers import WhisperForConditionalGeneration, WhisperProcessor  # noqa: E402
+
+BASE = "openai/whisper-large-v3-turbo"
+proc = WhisperProcessor.from_pretrained(BASE, language="hindi", task="transcribe")
+model = WhisperForConditionalGeneration.from_pretrained(BASE, torch_dtype=torch.float16).to("cuda")
+model.generation_config.language = "hindi"
+model.generation_config.task = "transcribe"
+model.generation_config.forced_decoder_ids = None
+
+
+def load_test():
+    return [(librosa.load(f"{data_dir}/test_audio/{r['audio']}", sr=SR)[0], r) for r in test_rows]
+
+
+test_audio = load_test()
+
+
+@torch.no_grad()
+def transcribe(m, audio_list, bs=8):
+    m.eval()
+    outs = []
+    for i in range(0, len(audio_list), bs):
+        feats = proc.feature_extractor([a for a in audio_list[i:i + bs]], sampling_rate=SR, return_tensors="pt")
+        ids = m.generate(input_features=feats.input_features.to("cuda", torch.float16), max_new_tokens=120)
+        outs += proc.batch_decode(ids, skip_special_tokens=True)
+    return [o.strip() for o in outs]
+
+
+def score(hyps, rows):
+    refs = [r["label"] for r in rows]
+    q_ok = p_ok = c_ok = q_n = p_n = c_n = 0
+    for h, r in zip(hyps, rows):
+        e = r["entities"]
+        if e.get("quantity"):
+            q_n += 1
+            qs = [q for q in extract_quantities(h) if q["unit"]]
+            q_ok += any(same_quantity(q, e["quantity"]) for q in qs)
+        if e.get("product"):
+            p_n += 1
+            p_ok += e["product"].lower() in h.lower()
+        if e.get("city"):
+            c_n += 1
+            c_ok += e["city"].lower() in h.lower()
+    return {"wer": round(jiwer.wer(refs, hyps), 4), "cer": round(jiwer.cer(refs, hyps), 4),
+            "quantity_acc": round(q_ok / max(1, q_n), 4), "product_acc": round(p_ok / max(1, p_n), 4),
+            "city_acc": round(c_ok / max(1, c_n), 4), "n": len(rows)}
+
+
+base_hyps = transcribe(model, [a for a, _ in test_audio])
+base_scores = score(base_hyps, [r for _, r in test_audio])
+print("BASE:", base_scores)
+
+model = get_peft_model(model, LoraConfig(r=32, lora_alpha=64, lora_dropout=0.05,
+                                         target_modules=["q_proj", "k_proj", "v_proj", "out_proj", "fc1", "fc2"]))
+model.print_trainable_parameters()
+for n, p in model.named_parameters():          # LoRA params in fp32 for stable fp16 mixed-precision training
+    if p.requires_grad:
+        p.data = p.data.float()
+
+opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=1e-4, weight_decay=0.01)
+scaler = torch.cuda.amp.GradScaler()
+EPOCHS, BS, ACC = (1 if QUICK else 3), 8, 2
+steps_total = EPOCHS * (len(train_audio) // BS) // ACC
+sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=1e-4, total_steps=max(1, steps_total), pct_start=0.1)
+prefix = proc.tokenizer.prefix_tokens          # <|startoftranscript|><|hi|><|transcribe|><|notimestamps|>
+step = 0
+for ep in range(EPOCHS):
+    model.train()
+    rng.shuffle(train_audio)
+    for i in range(0, len(train_audio) - BS + 1, BS):
+        batch = train_audio[i:i + BS]
+        feats = proc.feature_extractor([a for a, _ in batch], sampling_rate=SR, return_tensors="pt").input_features
+        lab = proc.tokenizer([t for _, t in batch], padding=True, return_tensors="pt")
+        labels = lab.input_ids.masked_fill(lab.attention_mask == 0, -100)
+        if (labels[:, 0] == prefix[0]).all():       # the model prepends the start token itself
+            labels = labels[:, 1:]
+        with torch.autocast("cuda", dtype=torch.float16):
+            loss = model(input_features=feats.to("cuda", torch.float16), labels=labels.to("cuda")).loss / ACC
+        scaler.scale(loss).backward()
+        if (i // BS + 1) % ACC == 0:
+            scaler.unscale_(opt)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            scaler.step(opt)
+            scaler.update()
+            opt.zero_grad()
+            if step < steps_total:
+                sched.step()
+            step += 1
+            if step % 20 == 0:
+                print(f"epoch {ep} step {step}/{steps_total} loss {loss.item() * ACC:.3f}  {time.time() - t0:.0f}s")
+
+ft_hyps = transcribe(model, [a for a, _ in test_audio])
+ft_scores = score(ft_hyps, [r for _, r in test_audio])
+print("FINE-TUNED:", ft_scores)
+
+with open(f"{OUT}/asr_test_predictions.jsonl", "w") as f:
+    for (a, r), b, ft in zip(test_audio, base_hyps, ft_hyps):
+        f.write(json.dumps({"id": r["id"], "label": r["label"], "base": b, "finetuned": ft,
+                            "entities": r["entities"]}, ensure_ascii=False) + "\n")
+model.save_pretrained(f"{OUT}/whisper-hinglish-lora")
+if not QUICK:
+    merged = model.merge_and_unload()
+    merged.save_pretrained(f"{OUT}/whisper-hinglish-merged")
+    proc.save_pretrained(f"{OUT}/whisper-hinglish-merged")
+json.dump({"base_model": BASE, "train_clips": len(train_audio), "test_clips": len(test_audio),
+           "base": base_scores, "finetuned": ft_scores, "minutes": round((time.time() - t0) / 60, 1)},
+          open(f"{OUT}/metrics.json", "w"), indent=2)
+print(open(f"{OUT}/metrics.json").read())

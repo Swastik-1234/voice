@@ -48,6 +48,15 @@ MIN_WORD_CONF = 0.4   # words below this are usually noise hallucinations ("Carr
 NEAR_FIELD_RATIO = 0.33  # a word quieter than 1/3 of the caller's own level (~ -10 dB) = someone in the background
 
 
+_UNIT_AFTER = r"\s*(?:kg|kilo|ton|tonne|piece|pieces|pcs|meter|metre|litre|liter|bag|box|quintal|set|roll|किलो|टन|पीस|मीटर|लीटर)"
+
+
+def _strip_false_currency(text: str) -> str:
+    """The STT sometimes formats a spoken quantity as money ("4,500 piece" -> "₹4,500 piece"). A number
+    followed by a unit is a quantity, never a price: drop the rupee sign there."""
+    return re.sub(r"₹\s?([\d,\.]+)(?=" + _UNIT_AFTER + ")", r"\1", text, flags=re.I)
+
+
 @dataclass
 class TurnMetrics:
     turn: int
@@ -271,7 +280,7 @@ class CallSession:
             if e is not None and ev.is_final and not gating:
                 self.level_samples = (self.level_samples + [e])[-40:]
             kept.append(w.get("punctuated_word", w["word"]))
-        return " ".join(kept).strip()
+        return _strip_false_currency(" ".join(kept).strip())
 
     async def _on_transcript(self, ev: TranscriptEvent):
         text = self._clean(ev)

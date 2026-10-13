@@ -44,7 +44,11 @@ class DeepgramSTT(STTStream):
             ("channels", 1),
             ("interim_results", "true"),
             ("punctuate", "true"),
-            ("smart_format", "true"),       # "paanch sau" -> "500" where it can
+            # Measured on 150 held-out Hinglish clips (training/asr/eval_deepgram.py): smart_format + boosting
+            # "PVC Pipe" gave 51% quantity accuracy (27x "पीस"->"Pipe", "₹" inserted into quantities);
+            # numerals + safe keyterms gave 70.6% with equal product/city accuracy.
+            ("smart_format", "false"),
+            ("numerals", "true"),
             ("endpointing", 300),
             ("vad_events", "true"),
         ]
