@@ -21,6 +21,8 @@ sys.path.insert(0, ".")
 from app.providers.tts_cartesia import CartesiaTTS  # noqa: E402
 
 CALLER_VOICE = "910fb75e-1d20-4840-ac63-ac6b26a71bdc"   # "Dev", male Hindi
+BACKGROUND_VOICE = "6b02ffe5-e3cb-48c0-a023-c72f85953375"  # "Sneha" - someone else talking in the room
+BACKGROUND_LINES = ["Arre suno, chai banaoge kya?", "Kal market chalna hai, yaad rakhna.", "Woh charger kahan rakha hai?"]
 SCRIPTS = {
     "buyer_qualification": [
         "Haan ji, boliye.",
@@ -50,14 +52,46 @@ async def synth(tts: CartesiaTTS, text: str) -> np.ndarray:
     return np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x).astype(np.int16)
 
 
-async def main(mode: str, scenario: str | None, barge: bool, url: str):
+async def synth_voice(tts, text, voice):
+    s = await tts.new_stream(voice, "hi")
+    await s.push_text(text)
+    await s.end_text()
+    x = np.frombuffer(b"".join([a async for a in s.audio()]), np.int16).astype(np.float32)
+    n = int(len(x) * 16000 / 24000)
+    return np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x).astype(np.int16)
+
+
+class Room:
+    """Background audio mixed into EVERY frame we send: a noise floor plus, if noisy, a distant talker."""
+    def __init__(self, noisy: bool, background: list[np.ndarray]):
+        self.noisy, self.bg, self.i, self.cur, self.pos = noisy, background, 0, None, 0
+        self.rng = np.random.default_rng(0)
+
+    def frame(self, x: np.ndarray | None = None) -> bytes:
+        out = np.zeros(512, np.float32) if x is None else np.pad(x.astype(np.float32), (0, 512 - len(x)))
+        if self.noisy:
+            out += self.rng.normal(0, 300, 512)                      # fan / street hum
+            if self.cur is None and self.rng.random() < 0.01:          # someone starts talking nearby
+                self.cur, self.pos = self.bg[self.i % len(self.bg)] * 0.2, 0   # ~-14 dB: across the room
+                self.i += 1
+            if self.cur is not None:
+                seg = self.cur[self.pos:self.pos + 512]
+                out[:len(seg)] += seg
+                self.pos += 512
+                if self.pos >= len(self.cur):
+                    self.cur = None
+        return np.clip(out, -32768, 32767).astype(np.int16).tobytes()
+
+
+async def main(mode: str, scenario: str | None, barge: bool, url: str, noisy: bool = False):
     tts = CartesiaTTS()
     lines = SCRIPTS[mode]
     audio = [await synth(tts, l) for l in lines]
+    bg = [await synth_voice(tts, l, BACKGROUND_VOICE) for l in BACKGROUND_LINES] if noisy else []
     await tts.close()
+    room = Room(noisy, bg)
 
     state = {"s": "thinking", "agent_turns": 0, "done": False}
-    silence = np.zeros(512, np.int16).tobytes()
     async with connect(url, max_size=None) as ws:
         await ws.send(json.dumps({"type": "start", "mode": mode, "scenario": scenario}))
 
@@ -78,7 +112,8 @@ async def main(mode: str, scenario: str | None, barge: bool, url: str):
                     print(f"     ⏱  endpoint {e['endpoint_ms']} | llm ttft {e['llm_ttft_ms']} | tts ttfb {e['tts_ttfb_ms']}"
                           f" | voice→voice {e['voice_to_voice_ms']} ms")
                 elif t == "event":
-                    print(f"     ⚑ {e['kind']}")
+                    print(f"     ⚑ {e['kind']} {e.get('detail', '')}")
+                    state.setdefault("events", []).append(e["kind"])
                 elif t == "slots":
                     state["slots"] = e["slots"]
                 elif t == "scorecard":
@@ -89,26 +124,26 @@ async def main(mode: str, scenario: str | None, barge: bool, url: str):
 
         async def stream(x: np.ndarray):
             for i in range(0, len(x), 512):
-                await ws.send(x[i:i + 512].tobytes())
+                await ws.send(room.frame(x[i:i + 512]))
                 await asyncio.sleep(0.032)
 
         async def wait_listening(min_turns: int, timeout=25):
             t0 = time.time()
             while not (state["s"] == "listening" and state["agent_turns"] >= min_turns) and time.time() - t0 < timeout:
-                await ws.send(silence)
+                await ws.send(room.frame())
                 await asyncio.sleep(0.032)
             for _ in range(10):                  # a beat of silence like a human
-                await ws.send(silence)
+                await ws.send(room.frame())
                 await asyncio.sleep(0.032)
 
         for i, x in enumerate(audio):
             if barge and i == 2:
                 # start talking ~1 s into the agent's reply -> must interrupt it
                 while state["s"] != "speaking":
-                    await ws.send(silence)
+                    await ws.send(room.frame())
                     await asyncio.sleep(0.032)
                 for _ in range(30):
-                    await ws.send(silence)
+                    await ws.send(room.frame())
                     await asyncio.sleep(0.032)
             else:
                 await wait_listening(i + 1)
@@ -124,6 +159,8 @@ async def main(mode: str, scenario: str | None, barge: bool, url: str):
     print("SPEECH:", json.dumps(sc.get("speech"), ensure_ascii=False))
     j = sc.get("judge", {})
     print("JUDGE overall:", j.get("overall"), "| outcome:", j.get("outcome"), "|", j.get("summary"))
+    ev = state.get("events", [])
+    print("EVENT COUNTS:", {k: ev.count(k) for k in set(ev)})
 
 
 if __name__ == "__main__":
@@ -131,6 +168,7 @@ if __name__ == "__main__":
     ap.add_argument("mode")
     ap.add_argument("scenario", nargs="?")
     ap.add_argument("--barge", action="store_true")
+    ap.add_argument("--noisy", action="store_true", help="add fan noise + a background talker")
     ap.add_argument("--url", default="ws://localhost:8765/ws")
     a = ap.parse_args()
-    asyncio.run(main(a.mode, a.scenario, a.barge, a.url))
+    asyncio.run(main(a.mode, a.scenario, a.barge, a.url, a.noisy))

@@ -106,7 +106,12 @@ def confusable_with(product: str) -> str | None:
     return None
 
 
-def keyterms() -> list[str]:
-    """Domain vocabulary pushed to the STT for keyword boosting."""
-    terms = [c["name"] for c in CATALOG] + ["IndiaMART", "TrustSEAL", "BuyLead", "kilogram", "quintal", "tonne"]
-    return terms
+CITIES = ["Indore", "Ludhiana", "Surat", "Nagpur", "Pune", "Delhi", "Mumbai", "Ahmedabad", "Jaipur", "Kanpur",
+          "Rajkot", "Coimbatore", "Tiruppur", "Kolkata", "Chennai", "Hyderabad", "Bengaluru", "Noida", "Lucknow"]
+
+
+def keyterms(extra: list[str] | None = None) -> list[str]:
+    """Domain vocabulary pushed to the STT for keyword boosting (products, units, cities, names on this call)."""
+    terms = (extra or []) + [c["name"] for c in CATALOG] + ["IndiaMART", "TrustSEAL", "BuyLead", "kilogram",
+                                                             "quintal", "tonne"] + CITIES
+    return list(dict.fromkeys(terms))[:50]

@@ -32,6 +32,7 @@ class CartesiaTTSStream(TTSStream):
         self.queue: asyncio.Queue = asyncio.Queue()
         self.word_timestamps: list[tuple[str, float, float]] = []
         self.cancelled = False
+        self.pushed = False
 
     def _req(self, text: str, cont: bool) -> str:
         return json.dumps({
@@ -48,11 +49,16 @@ class CartesiaTTSStream(TTSStream):
 
     async def push_text(self, text: str) -> None:
         if not self.cancelled and text.strip():
+            self.pushed = True
             await self.tts.ws.send(self._req(text, True))
 
     async def end_text(self) -> None:
-        if not self.cancelled:
-            await self.tts.ws.send(self._req("", False))
+        if self.cancelled:
+            return
+        if not self.pushed:                 # nothing to say: an empty context is a 400 from Cartesia
+            self.queue.put_nowait(_DONE)
+            return
+        await self.tts.ws.send(self._req("", False))
 
     async def audio(self):
         while True:

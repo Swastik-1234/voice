@@ -25,7 +25,9 @@ class Settings:
     # chosen by scripts/bench_llm.py: qwen3.8-27b had the lowest time-to-first-token (~400 ms) and the
     # cleanest short Hinglish; gpt-oss is slower and emits markdown, but reasons better -> judge.
     llm_model: str = os.getenv("LLM_MODEL", "qwen/qwen3.8-27b")
-    llm_fast_model: str = os.getenv("LLM_FAST_MODEL", "openai/gpt-oss-20b")     # background state extraction
+    llm_fallback_model: str = os.getenv("LLM_FALLBACK_MODEL", "openai/gpt-oss-20b")  # separate rate-limit bucket
+    # Groq free tier = 8k tokens/min PER MODEL, so each job gets its own model (= its own quota bucket)
+    llm_fast_model: str = os.getenv("LLM_FAST_MODEL", "openai/gpt-oss-120b")    # background state extraction
     judge_model: str = os.getenv("JUDGE_MODEL", "openai/gpt-oss-120b")          # scorecards, audits, data labels
     ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")
 

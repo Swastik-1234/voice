@@ -60,7 +60,7 @@ Raise interest for good discovery and relevant value; drop patience for long mon
 
 
 async def update(llm: LLM, pb: Playbook, history: list[dict]) -> dict:
-    convo = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in history[-12:] if m["role"] != "system")
+    convo = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in history[-8:] if m["role"] != "system")
     extra = ""
     if pb.id == "trainer":
         extra = f"\nPersona hidden info for scoring: {json.dumps(pb.context['hidden'], ensure_ascii=False)}"

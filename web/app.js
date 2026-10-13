@@ -108,6 +108,8 @@ function onEvent(m) {
     case "user_final": $("partial").textContent = ""; addMsg("user", m.text, `you · asr ${m.confidence}`); break;
     case "agent_text": if (m.text) addMsg("assistant", m.text, m.interrupted ? "AI · interrupted" : "AI", m.interrupted); break;
     case "clear": clearPlayback(); break;
+    case "user_retract": {   // turn was committed too early and merged back: remove its bubble
+      const u = [...document.querySelectorAll("#transcript .msg.user")].pop(); if (u) u.remove(); break; }
     case "slots": renderSlots(m.slots); if (m.sentiment) $("sentiment").textContent = m.sentiment; break;
     case "metrics": addLatency(m); break;
     case "event": addEvent(m); break;

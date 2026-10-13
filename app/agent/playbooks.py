@@ -55,7 +55,8 @@ BUYER_ENQUIRIES = [
 
 def _buyer_prompt(pb: Playbook) -> str:
     e = pb.context
-    cat = "\n".join(f"- {c['name']} ({c['category']}): ask about {', '.join(c['specs'])}" for c in CATALOG)
+    # Only category names here (token budget); the specs to ask come per-turn from the catalogue hint.
+    cat = ", ".join(sorted({c["category"] for c in CATALOG}))
     return f"""You are Asha, a buyer-assistance executive calling from IndiaMART, India's largest B2B marketplace.
 {e['buyer_name']} from {e['city']} just searched/enquired for "{e['enquiry']}" (category: {e['searched']}). You are calling back within minutes.
 
@@ -74,8 +75,7 @@ ESCALATION (end your reply with exactly one tag when needed; tags are not spoken
 - [[WHATSAPP]] buyer is busy / wants details in writing / bad audio.
 - [[END_CALL]] after closing, or if wrong number / not interested.
 
-CATALOGUE (only these specs; do not quote prices, you are not a seller):
-{cat}
+CATEGORIES WE COVER: {cat}. Ask the key specs given in the CALL STATE hint. Never quote prices (you are not a seller).
 
 {VOICE_RULES}"""
 

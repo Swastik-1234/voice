@@ -16,6 +16,8 @@ import logging
 import re
 import time
 import uuid
+
+import numpy as np
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
@@ -27,6 +29,7 @@ from app.pipeline.recorder import Recorder
 from app.pipeline.turn import silence_budget_ms
 from app.pipeline.vad import SileroVAD
 from app.providers.base import LLM, TTS, STTStream, TranscriptEvent
+from rapidfuzz import fuzz
 
 log = logging.getLogger("session")
 
@@ -39,6 +42,10 @@ PHRASE_END = re.compile(r"([.!?।]+[\"')]?\s)|(,\s)")
 BACKCHANNEL = {"haan", "haa", "ha", "ji", "hmm", "hm", "ok", "okay", "achha", "accha", "theek", "hai", "han",
                "हाँ", "हां", "जी", "हम्म", "ओके", "अच्छा", "ठीक", "है", "yes", "yeah", "right",
                "boliye", "bolo", "bataiye", "बोलिए", "बोलो", "बताइए"}
+
+
+MIN_WORD_CONF = 0.4   # words below this are usually noise hallucinations ("Carro, carro" from a fan)
+NEAR_FIELD_RATIO = 0.33  # a word quieter than 1/3 of the caller's own level (~ -10 dB) = someone in the background
 
 
 @dataclass
@@ -71,7 +78,10 @@ class CallSession:
         self.pb, self.tts, self.llm = pb, tts, llm
         self.state_llm = state_llm or llm      # background tracker may use a different (cloud) model
         self.send_json, self.send_audio_out = send_json, send_audio
-        self.stt = stt_factory(self._on_transcript, keyterms=keyterms())
+        ctx = pb.context
+        self.stt = stt_factory(self._on_transcript, keyterms=keyterms(
+            [v for v in (ctx.get("city"), ctx.get("buyer_name", "").replace(" ji", ""), ctx.get("seller_name", "").replace(" ji", ""),
+                         ctx.get("name")) if v]))
         self.vad = SileroVAD()
         self.rec = Recorder()
 
@@ -92,6 +102,15 @@ class CallSession:
         self.turn_start: float | None = None
         self.low_conf_streak = 0
         self.turn_held = False      # caller speech arrived while the agent was speaking
+        self.last_text_change = 0.0  # call-time the caller's transcript last changed
+        self.undo_used = False       # premature-endpoint undo allowed once per committed turn
+        self.agent_text_now = ""     # what the agent is currently saying (for echo detection)
+        # near-field gating: loudness of every 32 ms of mic audio, on the same clock as STT word timestamps
+        self.frame_rms: list[float] = []
+        self._rms_buf = np.zeros(0, np.float32)
+        # running estimate of the caller's loudness; starts at a typical AGC-normalised close-mic level (~-20 dBFS)
+        self.user_level: float | None = 3000.0
+        self.dropped_bg_words = 0
 
         # voice activity
         self.in_speech = False
@@ -160,6 +179,10 @@ class CallSession:
         now = self.now()
         self.rec.add_user(now, pcm16)
         await self.stt.send_audio(pcm16)
+        self._rms_buf = np.concatenate([self._rms_buf, np.frombuffer(pcm16, np.int16).astype(np.float32)])
+        while len(self._rms_buf) >= 512:
+            f, self._rms_buf = self._rms_buf[:512], self._rms_buf[512:]
+            self.frame_rms.append(float(np.sqrt(np.mean(f * f))))
         probs = self.vad.process(pcm16)
         for k, p in enumerate(probs):
             t = now - (len(probs) - 1 - k) * FRAME_MS / 1000
@@ -181,24 +204,71 @@ class CallSession:
                     self.speech_run_ms = 0
                     self.in_speech = False
 
+    def _real_words(self) -> list[str]:
+        """Words heard since the last commit that are not backchannels and not an echo of the agent."""
+        text = self._turn_text()
+        if self.agent_text_now and text and fuzz.partial_ratio(text.lower(), self.agent_text_now.lower()) >= 80:
+            return []                      # we're hearing our own voice through the caller's speakers
+        words = text.lower().replace(".", " ").replace(",", " ").replace("?", " ").split()
+        return [w for w in words if w not in BACKCHANNEL]
+
     async def _maybe_barge_in(self):
-        if self.state == "speaking" and self.speech_run_ms >= settings.bargein_min_speech_ms:
+        """VAD says someone is talking; act only once STT confirms real words (noise, other people in
+        the room and our own echo produce VAD energy but few confident words)."""
+        if self.state not in ("speaking", "thinking"):
+            return
+        if self.speech_run_ms < settings.bargein_min_speech_ms and not self.in_speech:
+            return
+        if len(self._real_words()) < 2:
+            return
+        if self.state == "speaking":
             await self._interrupt("barge_in")
-        elif self.state == "thinking" and self.speech_run_ms >= settings.bargein_min_speech_ms:
-            # We committed the turn too early; the caller was still talking. Undo and keep listening.
+        elif not self.undo_used:
+            # We committed the turn too early; the caller was still talking. Undo ONCE and keep listening.
+            self.undo_used = True
             await self._interrupt("premature_endpoint")
 
     # ------------------------------------------------------------------ transcripts in
+    def _word_energy(self, w: dict) -> float | None:
+        a, b = int(w["start"] * 1000 / FRAME_MS), int(w["end"] * 1000 / FRAME_MS) + 1
+        seg = self.frame_rms[a:b]
+        return float(np.percentile(seg, 75)) if seg else None
+
+    def _clean(self, ev: TranscriptEvent) -> str:
+        """Rebuild the transcript from words that are (1) confident and (2) near-field, i.e. spoken
+        by the caller into the mic rather than by someone across the room."""
+        if not ev.words:
+            return ev.text.strip()
+        kept = []
+        for w in ev.words:
+            if w.get("confidence", 1) < MIN_WORD_CONF:
+                continue
+            e = self._word_energy(w)
+            if e is not None and self.user_level and e < NEAR_FIELD_RATIO * self.user_level:
+                if ev.is_final:
+                    self.dropped_bg_words += 1
+                continue
+            if e is not None and ev.is_final:      # learn the caller's level from accepted words
+                self.user_level = e if self.user_level is None else 0.9 * self.user_level + 0.1 * e
+            kept.append(w.get("punctuated_word", w["word"]))
+        return " ".join(kept).strip()
+
     async def _on_transcript(self, ev: TranscriptEvent):
+        text = self._clean(ev)
         if ev.is_final:
-            if ev.text:
-                self.finals.append(ev.text)
+            if text:
+                self.finals.append(text)
                 self.final_confs.append(ev.confidence)
-                self.final_words += ev.words
+                self.final_words += [w for w in ev.words if w.get("confidence", 1) >= MIN_WORD_CONF]
             self.interim = ""
         else:
-            self.interim = ev.text
+            self.interim = text
+        if text:
+            self.last_text_change = self.now()
+            if self.turn_start is None:
+                self.turn_start = self.now()
         await self.send_json({"type": "user_partial", "text": self._turn_text()})
+        await self._maybe_barge_in()
 
     def _turn_text(self) -> str:
         return " ".join(self.finals + ([self.interim] if self.interim else [])).strip()
@@ -221,14 +291,19 @@ class CallSession:
                 and self.now() >= self.play_end:
             await self._on_reply_played()
             return
-        if self.state != "listening" or self.in_speech:
+        if self.state != "listening":
             return
         text = self._turn_text()
         if not text:
             return
-        silence_ms = (self.now() - self.last_voice) * 1000
-        if silence_ms < silence_budget_ms(text):
+        budget = silence_budget_ms(text)
+        silence_ms = (self.now() - self.last_voice) * 1000 if not self.in_speech else 0
+        stable_ms = (self.now() - self.last_text_change) * 1000
+        # Path 1: the VAD hears silence. Path 2: VAD keeps firing (fan, TV, people nearby) but no new
+        # words have been recognised for a while -> the caller has finished.
+        if silence_ms < budget and stable_ms < budget + 900:
             return
+        silence_ms = max(silence_ms, stable_ms - 900)
         if self.interim:  # ask STT to flush the in-progress segment, wait briefly for it
             await self.stt.finalize()
             for _ in range(10):
@@ -254,6 +329,7 @@ class CallSession:
         self.history.append({"role": "user", "content": text})
         await self.send_json({"type": "user_final", "text": text, "confidence": round(conf, 2)})
         self._clear_turn()
+        self.undo_used = False
 
         m = TurnMetrics(turn=len(self.metrics) + 1, endpoint_ms=round(endpoint_ms), overlap=self.turn_held)
         self.turn_held = False
@@ -264,6 +340,9 @@ class CallSession:
         self.reply_task = asyncio.create_task(self._reply(hints, m, t_last_voice=self.last_voice))
 
     def _spawn_state_update(self):
+        if self._state_tasks:          # one in flight is enough; the next turn will catch up
+            return
+
         async def run():
             out = await call_state.update(self.state_llm, self.pb, self.history)
             if out:
@@ -283,7 +362,7 @@ class CallSession:
         audio_task = asyncio.create_task(self._pump_audio(self.tts_stream, m, t_last_voice))
         full, buf, first_tok, first_push = "", "", None, None
         try:
-            async for tok in self.llm.stream(msgs):
+            async for tok in self._llm_tokens(msgs):
                 if first_tok is None:
                     first_tok = time.monotonic()
                     m.llm_ttft_ms = round((first_tok - t_commit) * 1000)
@@ -304,13 +383,16 @@ class CallSession:
                     if first_push is None:
                         first_push = time.monotonic()
                         self.tts_stream.first_push = first_push
-                    await self.tts_stream.push_text(MARKDOWN.sub("", phrase))
+                    phrase = MARKDOWN.sub("", phrase)
+                    self.agent_text_now += phrase
+                    await self.tts_stream.push_text(phrase)
             buf = MARKDOWN.sub("", TAG_RE.sub("", buf)).strip()
             if NARRATION.match(buf):
                 buf = ""
             if buf:
                 if first_push is None:
                     self.tts_stream.first_push = time.monotonic()
+                self.agent_text_now += buf
                 await self.tts_stream.push_text(buf)
             await self.tts_stream.end_text()
             await audio_task
@@ -329,8 +411,40 @@ class CallSession:
         await self.send_json({"type": "agent_text", "text": spoken, "interrupted": False})
         await self.send_json({"type": "metrics", **m.__dict__})
 
+    async def _llm_tokens(self, msgs):
+        """Stream tokens with resilience: on an API error (e.g. 429 rate limit) or a truncated reply
+        ("Bha" + stop) from the primary model, transparently retry on the fallback model.
+        The first ~15 chars are buffered so a truncated start is never spoken."""
+        models = [self.llm.model]
+        if settings.llm_provider == "groq" and settings.llm_fallback_model not in models:
+            models.append(settings.llm_fallback_model)
+        for i, model in enumerate(models):
+            buf, released = "", False
+            try:
+                async for tok in self.llm.stream(msgs, model=model):
+                    if released:
+                        yield tok
+                        continue
+                    buf += tok
+                    if len(buf) >= 15 or re.search(r"[.!?।]", buf):
+                        released = True
+                        yield buf
+                if released:
+                    return
+                if buf.strip() and (re.search(r"[.!?।\]]\s*$", buf.strip()) or i == len(models) - 1):
+                    yield buf                       # short but complete ("Ji?"), or nothing better left
+                    return
+                reason = f"truncated reply {buf!r}"
+            except Exception as e:
+                if released:
+                    raise
+                reason = str(e)[:120]
+            if i < len(models) - 1:
+                await self._event("llm_fallback", detail=f"{model}: {reason}")
+
     async def _speak(self, text: str, metrics: TurnMetrics | None):
         """Speak fixed text (the opening line), still streamed and interruptible."""
+        self.agent_text_now = text
         self.tts_stream = await self.tts.new_stream(self.pb.voice_id, "hi")
         self.tts_stream.first_push = time.monotonic()
         await self.tts_stream.push_text(text)
@@ -362,9 +476,9 @@ class CallSession:
 
     async def _on_reply_played(self):
         # a 1-2 word "haan/hmm" said while the agent spoke is a backchannel, not a new turn
-        words = self._turn_text().lower().replace(".", " ").replace(",", " ").split()
-        if words and len(words) <= 2 and all(w in BACKCHANNEL for w in words):
-            self._clear_turn()
+        if self._turn_text() and not self._real_words():
+            self._clear_turn()                      # only "haan/hmm" or an echo of our own voice
+        self.agent_text_now = ""
         self.turn_held = bool(self._turn_text())
         await self._set_state("listening")
         tags, self.pending_tags = self.pending_tags, []
@@ -401,8 +515,10 @@ class CallSession:
                 self.final_confs.insert(0, 1.0)
                 if self.metrics:
                     self.metrics.pop()
+                await self.send_json({"type": "user_retract"})
         self.play_end = self.now()
         self.pending_tags = []
+        self.agent_text_now = ""
         await self._event(reason)
         await self._set_state("listening")
 
@@ -414,6 +530,7 @@ class CallSession:
             "transcript": [e.__dict__ for e in self.transcript],
             "metrics": [m.__dict__ for m in self.metrics], "events": self.events,
             "user_segments": self.user_segments, "agent_segments": self.agent_segments,
+            "near_field": {"user_level_rms": round(self.user_level or 0), "dropped_background_words": self.dropped_bg_words},
             "providers": {"stt": settings.stt_provider, "llm": f"{settings.llm_provider}:{settings.llm_model}",
                           "tts": settings.tts_provider},
         }
