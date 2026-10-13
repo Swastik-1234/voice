@@ -1,76 +1,186 @@
-"""Any OpenAI-compatible chat endpoint: Groq (cloud), Ollama (local, incl. our fine-tuned model), vLLM...
+"""LLM access for every role in the system, via OpenAI-compatible endpoints.
 
-That single interface is what lets us A/B the base model vs our LoRA/DPO model by config.
+Each ROLE (talker, state tracker, judge, gym caller) is configured as a chain of "provider:model"
+specs, e.g. "sarvam:sarvam-105b-conversations,groq:openai/gpt-oss-20b". The chain gives:
+  - rate-limit resilience: a 429 / outage on one provider falls through to the next
+  - truncation resilience: a reply that stops after 2 tokens ("Nam" + stop) is retried
+  - A/B by config: swap the talker for our fine-tuned local model ("ollama:asha-sft") in one line
+Providers: Sarvam (Indic-first, India-hosted), Groq (LPU, very low latency), Ollama/vLLM (local / self-hosted).
 """
 from __future__ import annotations
 
 import json
+import logging
 import re
+from typing import AsyncIterator, Awaitable, Callable
 
 from openai import AsyncOpenAI
 
 from app.config import settings
 from app.providers.base import LLM
 
+log = logging.getLogger("llm")
+
 
 def make_client(provider: str, max_retries: int = 2) -> AsyncOpenAI:
     if provider == "groq":
-        # the SDK honours Groq's retry-after header on 429s; batch jobs pass a higher max_retries
+        # the SDK honours retry-after on 429s; batch jobs pass a higher max_retries
         return AsyncOpenAI(base_url="https://api.groq.com/openai/v1", api_key=settings.groq_api_key,
                            max_retries=max_retries)
+    if provider == "sarvam":
+        return AsyncOpenAI(base_url="https://api.sarvam.ai/v1", api_key=settings.sarvam_api_key,
+                           max_retries=max_retries, default_headers={"api-subscription-key": settings.sarvam_api_key})
     if provider == "ollama":
-        return AsyncOpenAI(base_url=settings.ollama_base_url, api_key="ollama")
+        return AsyncOpenAI(base_url=settings.ollama_base_url, api_key="ollama", max_retries=max_retries)
+    if provider == "vllm":
+        return AsyncOpenAI(base_url=settings.vllm_base_url, api_key="vllm", max_retries=max_retries)
     raise ValueError(f"unknown llm provider {provider}")
 
 
-def extra_for(model: str) -> dict:
-    """Reasoning models must not 'think out loud' in the voice path."""
-    if "gpt-oss" in model:
-        return {"reasoning_effort": "low", "include_reasoning": False}
-    if "qwen3" in model:
-        return {"reasoning_effort": "none"}
-    return {}
+def extra_for(provider: str, model: str, reasoning: str | None = None) -> dict | None:
+    """Provider-specific knobs. In the voice path reasoning is OFF (thinking tokens = latency);
+    background jobs (state, judge) may ask for a little reasoning."""
+    if provider == "groq":
+        if "gpt-oss" in model:
+            return {"reasoning_effort": reasoning or "low", "include_reasoning": False}
+        if "qwen3" in model:
+            return {"reasoning_effort": "none"}
+    if provider == "sarvam":
+        return {"reasoning_effort": reasoning}          # None disables thinking
+    return None
 
 
 class OpenAICompatLLM(LLM):
-    def __init__(self, provider: str | None = None, model: str | None = None, max_retries: int = 2):
-        self.provider = provider or settings.llm_provider
-        self.client = make_client(self.provider, max_retries)
-        self.model = model or settings.llm_model
+    """One provider + one model."""
 
-    async def complete(self, messages, model: str | None = None, temperature: float = 0.7, max_tokens: int = 300) -> str:
-        model = model or self.model
+    def __init__(self, provider: str, model: str, max_retries: int = 2):
+        self.provider, self.model = provider, model
+        self.client = make_client(provider, max_retries)
+        self.name = f"{provider}:{model}"
+
+    async def complete(self, messages, temperature: float = 0.7, max_tokens: int = 300, reasoning: str | None = None) -> str:
         resp = await self.client.chat.completions.create(
-            model=model, messages=messages, temperature=temperature, max_tokens=max_tokens,
-            extra_body=extra_for(model) if self.provider == "groq" else None)
+            model=self.model, messages=messages, temperature=temperature, max_tokens=max_tokens,
+            extra_body=extra_for(self.provider, self.model, reasoning))
         return resp.choices[0].message.content or ""
 
-    async def stream(self, messages, temperature: float = 0.6, max_tokens: int = 220, model: str | None = None):
-        model = model or self.model
+    async def stream(self, messages, temperature: float = 0.6, max_tokens: int = 220) -> AsyncIterator[str]:
         resp = await self.client.chat.completions.create(
-            model=model, messages=messages, stream=True, temperature=temperature, max_tokens=max_tokens,
-            extra_body=extra_for(model) if self.provider == "groq" else None)
+            model=self.model, messages=messages, stream=True, temperature=temperature, max_tokens=max_tokens,
+            extra_body=extra_for(self.provider, self.model))
         async for chunk in resp:
             if chunk.choices and chunk.choices[0].delta.content:
                 yield chunk.choices[0].delta.content
 
-    async def complete_json(self, messages, model: str | None = None, temperature: float = 0.0,
-                            max_tokens: int = 1500, reasoning: str = "low") -> dict:
-        """JSON output. Reasoning tokens count against max_tokens, so budget generously; on a
-        validation failure retry once without strict JSON mode and parse leniently."""
-        model = model or self.model
-        extra = extra_for(model) if self.provider == "groq" else {}
-        if "gpt-oss" in model:
-            extra = {"reasoning_effort": reasoning, "include_reasoning": False}
+    async def complete_json(self, messages, temperature: float = 0.0, max_tokens: int = 1500,
+                            reasoning: str | None = "low") -> dict:
+        """JSON output. Reasoning tokens count against max_tokens, so budget generously; if strict JSON mode
+        fails validation, retry once without it and parse leniently."""
+        extra = extra_for(self.provider, self.model, reasoning)
         try:
             resp = await self.client.chat.completions.create(
-                model=model, messages=messages, temperature=temperature, max_tokens=max_tokens,
-                response_format={"type": "json_object"}, extra_body=extra or None)
-        except Exception:
+                model=self.model, messages=messages, temperature=temperature, max_tokens=max_tokens,
+                response_format={"type": "json_object"}, extra_body=extra)
+        except Exception as e:
+            if "json" not in str(e).lower():
+                raise
             resp = await self.client.chat.completions.create(
-                model=model, messages=messages + [{"role": "user", "content": "Reply with ONLY the JSON object."}],
-                temperature=temperature, max_tokens=max_tokens, extra_body=extra or None)
+                model=self.model, messages=messages + [{"role": "user", "content": "Reply with ONLY the JSON object."}],
+                temperature=temperature, max_tokens=max_tokens, extra_body=extra)
         return parse_json(resp.choices[0].message.content or "{}")
+
+
+class ChainLLM(LLM):
+    """Ordered fallback chain of OpenAICompatLLM. `on_fallback(detail)` lets the caller log/emit events."""
+
+    def __init__(self, members: list[OpenAICompatLLM], on_fallback: Callable[[str], Awaitable[None]] | None = None):
+        self.members = members
+        self.on_fallback = on_fallback
+        self.last_used: str | None = None
+
+    @property
+    def name(self) -> str:
+        return " > ".join(m.name for m in self.members)
+
+    @property
+    def model(self) -> str:
+        return self.members[0].model
+
+    async def _fell_back(self, m: OpenAICompatLLM, reason: str):
+        log.warning("llm fallback from %s: %s", m.name, reason)
+        if self.on_fallback:
+            await self.on_fallback(f"{m.name}: {reason}")
+
+    async def stream(self, messages, **kw) -> AsyncIterator[str]:
+        """The first ~15 chars are buffered so a truncated reply ("Bha" + stop) is never spoken; on an error
+        or truncation BEFORE anything was released, the next member is tried."""
+        for i, m in enumerate(self.members):
+            last = i == len(self.members) - 1
+            buf, released = "", False
+            try:
+                async for tok in m.stream(messages, **kw):
+                    if released:
+                        yield tok
+                        continue
+                    buf += tok
+                    if len(buf) >= 15 or re.search(r"[.!?।]", buf):
+                        released = True
+                        self.last_used = m.name
+                        yield buf
+                if released:
+                    return
+                if buf.strip() and (re.search(r"[.!?।\]]\s*$", buf.strip()) or last):
+                    self.last_used = m.name
+                    yield buf                       # short but complete ("Ji?"), or nothing better left
+                    return
+                reason = f"truncated reply {buf!r}"
+            except Exception as e:
+                if released:
+                    raise
+                reason = str(e)[:160]
+            if not last:
+                await self._fell_back(m, reason)
+
+    async def _first_ok(self, fn_name: str, messages, **kw):
+        err = None
+        for i, m in enumerate(self.members):
+            try:
+                out = await getattr(m, fn_name)(messages, **kw)
+                if out or i == len(self.members) - 1:
+                    self.last_used = m.name
+                    return out
+                err = "empty output"
+            except Exception as e:
+                err = str(e)[:160]
+            if i < len(self.members) - 1:
+                await self._fell_back(m, err)
+        raise RuntimeError(f"all LLMs failed: {err}")
+
+    async def complete(self, messages, **kw) -> str:
+        return await self._first_ok("complete", messages, **kw)
+
+    async def complete_json(self, messages, **kw) -> dict:
+        return await self._first_ok("complete_json", messages, **kw)
+
+
+def parse_spec(spec: str) -> list[tuple[str, str]]:
+    """'sarvam:sarvam-105b,groq:openai/gpt-oss-20b' -> [('sarvam','sarvam-105b'), ('groq','openai/gpt-oss-20b')]"""
+    out = []
+    for part in spec.split(","):
+        provider, _, model = part.strip().partition(":")
+        out.append((provider, model))
+    return out
+
+
+def chain(spec: str, max_retries: int = 1, on_fallback=None) -> ChainLLM:
+    members = []
+    for provider, model in parse_spec(spec):
+        key = {"groq": settings.groq_api_key, "sarvam": settings.sarvam_api_key}.get(provider, "local")
+        if key:                                       # skip providers we have no key for
+            members.append(OpenAICompatLLM(provider, model, max_retries))
+    if not members:
+        raise RuntimeError(f"no usable provider in {spec!r}")
+    return ChainLLM(members, on_fallback)
 
 
 def parse_json(text: str) -> dict:
@@ -78,4 +188,7 @@ def parse_json(text: str) -> dict:
         return json.loads(text)
     except json.JSONDecodeError:
         m = re.search(r"\{.*\}", text, re.S)
-        return json.loads(m.group(0)) if m else {}
+        try:
+            return json.loads(m.group(0)) if m else {}
+        except json.JSONDecodeError:
+            return {}

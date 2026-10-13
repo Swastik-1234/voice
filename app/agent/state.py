@@ -77,7 +77,7 @@ async def update(llm: LLM, pb: Playbook, history: list[dict]) -> dict:
         {"role": "user", "content": f"Current JSON: {json.dumps(pb.slots, ensure_ascii=False)}\n\nConversation:\n{convo}"},
     ]
     try:
-        out = await llm.complete_json(msgs, model=settings.llm_fast_model)
+        out = await llm.complete_json(msgs)
     except Exception as e:
         log.warning("state update failed: %s", e)
         return {}

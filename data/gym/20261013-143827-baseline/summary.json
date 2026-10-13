@@ -1,0 +1,28 @@
+{
+  "n": 19,
+  "full_qualification_rate": 0.316,
+  "product_accuracy": 1.0,
+  "quantity_accuracy": 0.474,
+  "city_accuracy": 0.684,
+  "timeline_capture": 0.579,
+  "purpose_capture": 0.474,
+  "quantity_confirmation_rate": 0.368,
+  "asr_quantity_errors_injected": 7,
+  "asr_quantity_error_recovery_rate": 0.286,
+  "handoff_accuracy": 0.842,
+  "avg_agent_turns": 4.3,
+  "avg_words_per_turn": 17.9,
+  "multi_question_turn_share": 0.232,
+  "fallback_turn_share": 0.098,
+  "judge_mean": 73.1,
+  "qualification_rate_by_trait": {
+    "busy_caller": 0.5,
+    "confusable_product": 0.67,
+    "corrects_agent": 0.14,
+    "hindi_numbers": 0.25,
+    "no_unit_first": 0.0,
+    "product_pivot": 1.0,
+    "vague_brief": 0.0,
+    "wants_human": 0.67
+  }
+}

@@ -19,7 +19,7 @@ from app.agent.playbooks import catalogue_of_modes, make_playbook
 from app.analysis import scorecard
 from app.config import ROOT, settings
 from app.pipeline.session import CallSession
-from app.providers import make_judge_llm, make_llm, make_stt_factory, make_tts
+from app.providers import make_judge_llm, make_llm, make_state_llm, make_stt_factory, make_tts
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("server")
@@ -36,7 +36,7 @@ async def index():
 @app.get("/api/modes")
 async def modes():
     return {"modes": catalogue_of_modes(),
-            "providers": {"stt": settings.stt_provider, "llm": f"{settings.llm_provider}:{settings.llm_model}",
+            "providers": {"stt": settings.stt_provider, "llm": settings.talker.split(",")[0],
                           "tts": settings.tts_provider}}
 
 
@@ -82,7 +82,7 @@ async def ws_call(ws: WebSocket):
                 pass
 
     tts = make_tts()
-    session = CallSession(pb, make_stt_factory(), tts, make_llm(), send_json, send_audio, state_llm=make_judge_llm())
+    session = CallSession(pb, make_stt_factory(), tts, make_llm(), send_json, send_audio, state_llm=make_state_llm())
     await session.start()
     log.info("call %s started: %s", session.id, pb.title)
     try:

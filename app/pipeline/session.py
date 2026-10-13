@@ -77,6 +77,8 @@ class CallSession:
         self.id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         self.pb, self.tts, self.llm = pb, tts, llm
         self.state_llm = state_llm or llm      # background tracker may use a different (cloud) model
+        if hasattr(llm, "on_fallback"):
+            llm.on_fallback = lambda detail: self._event("llm_fallback", detail=detail)
         self.send_json, self.send_audio_out = send_json, send_audio
         ctx = pb.context
         self.stt = stt_factory(self._on_transcript, keyterms=keyterms(
@@ -381,7 +383,7 @@ class CallSession:
         audio_task = asyncio.create_task(self._pump_audio(self.tts_stream, m, t_last_voice))
         full, buf, first_tok, first_push = "", "", None, None
         try:
-            async for tok in self._llm_tokens(msgs):
+            async for tok in self.llm.stream(msgs):
                 if first_tok is None:
                     first_tok = time.monotonic()
                     m.llm_ttft_ms = round((first_tok - t_commit) * 1000)
@@ -429,37 +431,6 @@ class CallSession:
         self.transcript.append(TranscriptEntry("assistant", spoken, self.play_start or self.now(), self.play_end))
         await self.send_json({"type": "agent_text", "text": spoken, "interrupted": False})
         await self.send_json({"type": "metrics", **m.__dict__})
-
-    async def _llm_tokens(self, msgs):
-        """Stream tokens with resilience: on an API error (e.g. 429 rate limit) or a truncated reply
-        ("Bha" + stop) from the primary model, transparently retry on the fallback model.
-        The first ~15 chars are buffered so a truncated start is never spoken."""
-        models = [self.llm.model]
-        if settings.llm_provider == "groq" and settings.llm_fallback_model not in models:
-            models.append(settings.llm_fallback_model)
-        for i, model in enumerate(models):
-            buf, released = "", False
-            try:
-                async for tok in self.llm.stream(msgs, model=model):
-                    if released:
-                        yield tok
-                        continue
-                    buf += tok
-                    if len(buf) >= 15 or re.search(r"[.!?।]", buf):
-                        released = True
-                        yield buf
-                if released:
-                    return
-                if buf.strip() and (re.search(r"[.!?।\]]\s*$", buf.strip()) or i == len(models) - 1):
-                    yield buf                       # short but complete ("Ji?"), or nothing better left
-                    return
-                reason = f"truncated reply {buf!r}"
-            except Exception as e:
-                if released:
-                    raise
-                reason = str(e)[:120]
-            if i < len(models) - 1:
-                await self._event("llm_fallback", detail=f"{model}: {reason}")
 
     async def _speak(self, text: str, metrics: TurnMetrics | None):
         """Speak fixed text (the opening line), still streamed and interruptible."""
@@ -552,7 +523,7 @@ class CallSession:
             "metrics": [m.__dict__ for m in self.metrics], "events": self.events,
             "user_segments": self.user_segments, "agent_segments": self.agent_segments,
             "near_field": {"user_level_rms": round(self.user_level or 0), "dropped_background_words": self.dropped_bg_words},
-            "providers": {"stt": settings.stt_provider, "llm": f"{settings.llm_provider}:{settings.llm_model}",
+            "providers": {"stt": settings.stt_provider, "llm": getattr(self.llm, "name", "?"),
                           "tts": settings.tts_provider},
         }
 

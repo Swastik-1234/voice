@@ -23,30 +23,32 @@ from app.agent.knowledge import search_catalog
 from app.agent.playbooks import make_playbook
 from app.analysis import scorecard
 from app.config import ROOT, settings
-from app.providers.llm_openai import OpenAICompatLLM
+from app.providers.llm_openai import ChainLLM, chain
 from gym.asr_noise import corrupt
 from gym.caller import END, caller_messages
 from gym.scenarios import Scenario, make_scenarios
 
 TAG_RE = re.compile(r"\[\[([A-Z_]+)\]\]")
 MARKDOWN = re.compile(r"[*_#`]+")
-CALLER_MODEL = "openai/gpt-oss-20b"
 MAX_TURNS = 14
 
 
-async def agent_reply(llm: OpenAICompatLLM, msgs: list[dict]) -> tuple[str, str]:
-    """Same model order as live calls: primary talker, then the fallback model."""
-    for model in (settings.llm_model, settings.llm_fallback_model):
-        try:
-            out = await llm.complete(msgs, model=model, temperature=0.6, max_tokens=220)
-            if len(out.strip()) >= 3:
-                return out, model
-        except Exception:
-            continue
-    return "", "none"
+class Roles:
+    """Same role chains as live calls (settings.talker etc.), with more retries for batch work."""
+    def __init__(self, talker: str | None = None):
+        self.talker = chain(talker or settings.talker, max_retries=6)
+        self.state = chain(settings.state_llm, max_retries=6)
+        self.judge = chain(settings.judge_llm, max_retries=6)
+        self.caller = chain(settings.gym_caller_llm, max_retries=6)
 
 
-async def run_one(s: Scenario, llm: OpenAICompatLLM, noise: float, seed: int) -> dict:
+async def agent_reply(talker: ChainLLM, msgs: list[dict]) -> tuple[str, str]:
+    """Streams through the same fallback chain as a live call (incl. truncation protection)."""
+    out = "".join([t async for t in talker.stream(msgs, temperature=0.6, max_tokens=220)])
+    return out, talker.last_used or "none"
+
+
+async def run_one(s: Scenario, R: Roles, noise: float, seed: int) -> dict:
     rng = random.Random(seed)
     ctx = {"buyer_name": f"{s.name} ji", "city": s.city, "searched": s.product, "enquiry": s.enquiry}
     pb = make_playbook("buyer_qualification", ctx)
@@ -55,8 +57,8 @@ async def run_one(s: Scenario, llm: OpenAICompatLLM, noise: float, seed: int) ->
     turns, tags_seen, asr_errors, low_streak = [], [], [], 0
     t0 = time.time()
     for _ in range(MAX_TURNS):
-        said = MARKDOWN.sub("", await llm.complete(caller_messages(s, dialogue), model=CALLER_MODEL,
-                                                   temperature=0.8, max_tokens=120)).strip()
+        said = MARKDOWN.sub("", await R.caller.complete(caller_messages(s, dialogue), temperature=0.8,
+                                                        max_tokens=400, reasoning="low")).strip()
         caller_turns = sum(1 for w, _ in dialogue if w == "caller")
         agent_closed = bool(turns) and bool({"END_CALL", "HANDOFF", "WHATSAPP"} & set(TAG_RE.findall(turns[-1]["output"])))
         # premature hang-ups by the simulator would end calls before the agent can do its job
@@ -74,7 +76,7 @@ async def run_one(s: Scenario, llm: OpenAICompatLLM, noise: float, seed: int) ->
             break
         hints = call_state.hints_for_turn(pb, heard, conf, low_streak)
         msgs = call_state.build_messages(history, hints)
-        raw, model = await agent_reply(llm, msgs)
+        raw, model = await agent_reply(R.talker, msgs)
         tags = TAG_RE.findall(raw)
         spoken = MARKDOWN.sub("", TAG_RE.sub("", raw)).strip()
         tags_seen += tags
@@ -82,14 +84,14 @@ async def run_one(s: Scenario, llm: OpenAICompatLLM, noise: float, seed: int) ->
                       "asr_errors": errs, "slots_before": json.loads(json.dumps(pb.slots))})
         history.append({"role": "assistant", "content": spoken})
         dialogue.append(("agent", spoken))
-        await call_state.update(llm, pb, history)
+        await call_state.update(R.state, pb, history)
         if {"END_CALL", "HANDOFF"} & set(tags):
             break
     return {"scenario": s.to_dict(), "slots": pb.slots, "tags": tags_seen, "asr_errors": asr_errors,
             "turns": turns, "dialogue": dialogue, "seconds": round(time.time() - t0, 1)}
 
 
-def evaluate(res: dict) -> dict:
+def evaluate(res: dict, primary: str = "") -> dict:
     s, slots = res["scenario"], res["slots"]
     hit = search_catalog(str(slots.get("product") or ""), limit=1)
     product_ok = bool(hit) and hit[0]["name"] == s["product"] and hit[0]["score"] >= 80
@@ -109,7 +111,7 @@ def evaluate(res: dict) -> dict:
         "handoff_correct": handoff == s["expect_handoff"],
         "agent_turns": len(agent_turns), "avg_words_per_turn": round(sum(words) / len(words), 1),
         "multi_question_turns": sum(1 for o in agent_turns if o.count("?") > 1),
-        "fallback_turns": sum(1 for t in res["turns"] if t["model"] != settings.llm_model),
+        "fallback_turns": sum(1 for t in res["turns"] if primary and t["model"] != primary),
     }
 
 
@@ -141,28 +143,27 @@ def summarize(results: list[dict]) -> dict:
     }
 
 
-async def main(n: int, noise: float, judge: bool, concurrency: int, seed: int, tag: str):
+async def main(n: int, noise: float, judge: bool, concurrency: int, seed: int, tag: str, talker: str | None = None):
     out = ROOT / "data" / "gym" / f"{time.strftime('%Y%m%d-%H%M%S')}-{tag}"
     out.mkdir(parents=True, exist_ok=True)
-    llm = OpenAICompatLLM("groq", max_retries=8)
-    judge_llm = OpenAICompatLLM("groq", settings.judge_model, max_retries=8)
+    R = Roles(talker)
     sem = asyncio.Semaphore(concurrency)
     results: list[dict] = []
 
     async def one(i: int, s: Scenario):
         async with sem:
             try:
-                r = await run_one(s, llm, noise, seed + i)
+                r = await run_one(s, R, noise, seed + i)
             except Exception as e:
                 print(f"  {s.id} FAILED: {e!r}"[:200])
                 return
-            r["eval"] = evaluate(r)
+            r["eval"] = evaluate(r, R.talker.members[0].name)
             if judge:
                 rec = {"call_id": s.id, "mode": "buyer_qualification", "context": {}, "slots": r["slots"],
                        "transcript": [{"role": "assistant" if w == "agent" else "user", "text": x, "t_start": k * 5}
                                       for k, (w, x) in enumerate(r["dialogue"])]}
                 try:
-                    r["judge"] = await scorecard.judge(judge_llm, rec, settings.judge_model)
+                    r["judge"] = await scorecard.judge(R.judge, rec)
                 except Exception as e:
                     r["judge"] = {"error": str(e)[:200]}
             results.append(r)
@@ -175,7 +176,8 @@ async def main(n: int, noise: float, judge: bool, concurrency: int, seed: int, t
     scen = make_scenarios(n, seed)
     await asyncio.gather(*[one(i, s) for i, s in enumerate(scen)])
     summary = summarize(results)
-    summary.update({"noise": noise, "talker": settings.llm_model, "caller": CALLER_MODEL, "seed": seed})
+    summary.update({"noise": noise, "talker": R.talker.name, "caller": R.caller.name, "state": R.state.name,
+                    "judge": R.judge.name, "seed": seed})
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
     print(json.dumps(summary, indent=2))
     print("saved to", out)
@@ -189,5 +191,6 @@ if __name__ == "__main__":
     ap.add_argument("--concurrency", type=int, default=2)
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--tag", default="baseline")
+    ap.add_argument("--talker", default=None, help="override talker chain, e.g. ollama:asha-sft")
     a = ap.parse_args()
-    asyncio.run(main(a.n, a.noise, a.judge, a.concurrency, a.seed, a.tag))
+    asyncio.run(main(a.n, a.noise, a.judge, a.concurrency, a.seed, a.tag, a.talker))

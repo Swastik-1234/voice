@@ -24,14 +24,17 @@ def make_tts():
     raise ValueError(settings.tts_provider)
 
 
-def make_llm():
-    from app.providers.llm_openai import OpenAICompatLLM
-    return OpenAICompatLLM()
+def make_llm(on_fallback=None):
+    """The talker: low latency, reasoning off."""
+    from app.providers.llm_openai import chain
+    return chain(settings.talker, on_fallback=on_fallback)
+
+
+def make_state_llm():
+    from app.providers.llm_openai import chain
+    return chain(settings.state_llm, max_retries=2)
 
 
 def make_judge_llm():
-    """The judge/state-tracker always uses the strong cloud model when available (it's offline from the voice path)."""
-    from app.providers.llm_openai import OpenAICompatLLM
-    if settings.groq_api_key:
-        return OpenAICompatLLM("groq", settings.judge_model)
-    return OpenAICompatLLM()
+    from app.providers.llm_openai import chain
+    return chain(settings.judge_llm, max_retries=3)

@@ -14,7 +14,7 @@ load_dotenv(ROOT / ".env")
 class Settings:
     # --- providers ---
     stt_provider: str = os.getenv("STT_PROVIDER", "deepgram")      # deepgram | whisper_local
-    llm_provider: str = os.getenv("LLM_PROVIDER", "groq")          # groq | ollama | any OpenAI-compatible
+    # each ROLE is a fallback chain of provider:model (see app/providers/llm_openai.py)
     tts_provider: str = os.getenv("TTS_PROVIDER", "cartesia")      # cartesia | local
 
     deepgram_api_key: str = os.getenv("DEEPGRAM_API_KEY", "")
@@ -22,14 +22,16 @@ class Settings:
     deepgram_language: str = os.getenv("DEEPGRAM_LANGUAGE", "multi")  # Hindi-English code-switching
 
     groq_api_key: str = os.getenv("GROQ_API_KEY", "")
-    # chosen by scripts/bench_llm.py: qwen3.8-27b had the lowest time-to-first-token (~400 ms) and the
-    # cleanest short Hinglish; gpt-oss is slower and emits markdown, but reasons better -> judge.
-    llm_model: str = os.getenv("LLM_MODEL", "qwen/qwen3.8-27b")
-    llm_fallback_model: str = os.getenv("LLM_FALLBACK_MODEL", "openai/gpt-oss-20b")  # separate rate-limit bucket
-    # Groq free tier = 8k tokens/min PER MODEL, so each job gets its own model (= its own quota bucket)
-    llm_fast_model: str = os.getenv("LLM_FAST_MODEL", "openai/gpt-oss-120b")    # background state extraction
-    judge_model: str = os.getenv("JUDGE_MODEL", "openai/gpt-oss-120b")          # scorecards, audits, data labels
+    sarvam_api_key: str = os.getenv("SARVAM_API_KEY", "")
+    # Chosen by scripts/bench_llm.py (2026-10-13): Sarvam 105b-conversations had the best Hinglish (correct
+    # gender agreement, natural confirmations) at 200-440 ms first token, vs Groq qwen 340-510 ms whose
+    # free tier (8k tokens/min, 200k/day) we kept exhausting. Groq stays as a fallback with separate quota.
+    talker: str = os.getenv("TALKER", "sarvam:sarvam-105b-conversations,groq:openai/gpt-oss-20b")
+    state_llm: str = os.getenv("STATE_LLM", "groq:openai/gpt-oss-120b,sarvam:sarvam-105b")
+    judge_llm: str = os.getenv("JUDGE_LLM", "sarvam:sarvam-105b,groq:openai/gpt-oss-120b")
+    gym_caller_llm: str = os.getenv("GYM_CALLER_LLM", "groq:openai/gpt-oss-20b,sarvam:sarvam-105b")
     ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")
+    vllm_base_url: str = os.getenv("VLLM_BASE_URL", "http://localhost:8000/v1")
 
     cartesia_api_key: str = os.getenv("CARTESIA_API_KEY", "")
     cartesia_model: str = os.getenv("CARTESIA_MODEL", "sonic-3")

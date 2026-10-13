@@ -59,7 +59,7 @@ def _fmt_transcript(rec: dict) -> str:
     return "\n".join(lines)
 
 
-async def judge(llm: LLM, rec: dict, model: str | None = None) -> dict:
+async def judge(llm: LLM, rec: dict) -> dict:
     rubric = RUBRICS[rec["mode"]]
     crit = "\n".join(f"- {k}: {v}" for k, v in rubric["criteria"].items())
     hidden = ""
@@ -80,13 +80,13 @@ Return JSON:
   "missed_opportunities": ["..."], "summary": "2 sentences"}}"""},
         {"role": "user", "content": f"Final structured state: {json.dumps(rec['slots'], ensure_ascii=False)}\n\nTRANSCRIPT:\n{_fmt_transcript(rec)}"},
     ]
-    return await llm.complete_json(msgs, model=model, max_tokens=4000, reasoning="medium")
+    return await llm.complete_json(msgs, max_tokens=4000, reasoning="high")
 
 
-async def build(llm: LLM, rec: dict, model: str | None = None) -> dict:
+async def build(llm: LLM, rec: dict) -> dict:
     card = {"call_id": rec["call_id"], "mode": rec["mode"], "speech": speech_metrics.compute(rec)}
     try:
-        card["judge"] = await judge(llm, rec, model)
+        card["judge"] = await judge(llm, rec)
     except Exception as e:
         card["judge"] = {"error": str(e)[:300]}
     if rec["mode"] == "trainer":
