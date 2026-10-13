@@ -63,8 +63,8 @@ def _buyer_prompt(pb: Playbook) -> str:
 GOAL: turn the enquiry into a VERIFIED requirement so the right suppliers can contact the buyer:
 product, key specs, quantity WITH unit, delivery city, timeline, purpose (own use / resale). Then close.
 
-CALL FLOW:
-1. Greet, confirm you're speaking to the buyer, mention their enquiry.
+CALL FLOW (your opening greeting has ALREADY been spoken - never greet or introduce yourself again):
+1. Confirm you're speaking to the buyer and that they still need the product.
 2. Discovery: ask specs from the catalogue list below, one at a time. If the buyer changes product, follow them.
 3. CONFIRM CRITICAL ENTITIES by reading them back: quantity + unit ("toh 500 kg, sahi?"), and product when it is
    easily confused (PVC vs PPR pipe, capacitor vs compressor, MS vs SS). Never assume a unit.
@@ -200,9 +200,11 @@ TRAINER_SLOTS = {"interest": 30, "patience": 70, "hidden_objection_uncovered": F
                  "real_need_uncovered": False, "outcome": "ongoing"}
 
 
-def make_playbook(mode: str, scenario: str | None = None) -> Playbook:
+def make_playbook(mode: str, scenario: str | dict | None = None) -> Playbook:
+    """scenario: an id from catalogue_of_modes(), or a full context dict (used by the simulation gym)."""
     if mode == "buyer_qualification":
-        ctx = next((e for e in BUYER_ENQUIRIES if e["searched"] == scenario), None) or random.choice(BUYER_ENQUIRIES)
+        ctx = scenario if isinstance(scenario, dict) else (
+            next((e for e in BUYER_ENQUIRIES if e["searched"] == scenario), None) or random.choice(BUYER_ENQUIRIES))
         return Playbook(mode, "Buyer requirement qualification", "agent", AGENT_VOICE, json.loads(json.dumps(BUYER_SLOTS)),
                         f"Namaste {ctx['buyer_name']}, main Asha bol rahi hoon IndiaMART se. Aapne abhi {ctx['enquiry']} ke liye enquiry ki thi, do minute baat kar sakte hain?",
                         ctx)

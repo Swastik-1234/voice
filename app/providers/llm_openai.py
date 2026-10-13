@@ -13,9 +13,11 @@ from app.config import settings
 from app.providers.base import LLM
 
 
-def make_client(provider: str) -> AsyncOpenAI:
+def make_client(provider: str, max_retries: int = 2) -> AsyncOpenAI:
     if provider == "groq":
-        return AsyncOpenAI(base_url="https://api.groq.com/openai/v1", api_key=settings.groq_api_key)
+        # the SDK honours Groq's retry-after header on 429s; batch jobs pass a higher max_retries
+        return AsyncOpenAI(base_url="https://api.groq.com/openai/v1", api_key=settings.groq_api_key,
+                           max_retries=max_retries)
     if provider == "ollama":
         return AsyncOpenAI(base_url=settings.ollama_base_url, api_key="ollama")
     raise ValueError(f"unknown llm provider {provider}")
@@ -31,10 +33,17 @@ def extra_for(model: str) -> dict:
 
 
 class OpenAICompatLLM(LLM):
-    def __init__(self, provider: str | None = None, model: str | None = None):
+    def __init__(self, provider: str | None = None, model: str | None = None, max_retries: int = 2):
         self.provider = provider or settings.llm_provider
-        self.client = make_client(self.provider)
+        self.client = make_client(self.provider, max_retries)
         self.model = model or settings.llm_model
+
+    async def complete(self, messages, model: str | None = None, temperature: float = 0.7, max_tokens: int = 300) -> str:
+        model = model or self.model
+        resp = await self.client.chat.completions.create(
+            model=model, messages=messages, temperature=temperature, max_tokens=max_tokens,
+            extra_body=extra_for(model) if self.provider == "groq" else None)
+        return resp.choices[0].message.content or ""
 
     async def stream(self, messages, temperature: float = 0.6, max_tokens: int = 220, model: str | None = None):
         model = model or self.model

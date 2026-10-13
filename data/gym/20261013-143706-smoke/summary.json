@@ -1,0 +1,29 @@
+{
+  "n": 3,
+  "full_qualification_rate": 0.0,
+  "product_accuracy": 0.333,
+  "quantity_accuracy": 0.0,
+  "city_accuracy": 0.0,
+  "timeline_capture": 0.0,
+  "purpose_capture": 0.0,
+  "quantity_confirmation_rate": 0.0,
+  "asr_quantity_errors_injected": 1,
+  "asr_quantity_error_recovery_rate": 0.0,
+  "handoff_accuracy": 0.667,
+  "avg_agent_turns": 0.3,
+  "avg_words_per_turn": 9.3,
+  "multi_question_turn_share": 0.0,
+  "fallback_turn_share": 0.0,
+  "judge_mean": 45.7,
+  "qualification_rate_by_trait": {
+    "busy_caller": 0.0,
+    "corrects_agent": 0.0,
+    "hindi_numbers": 0.0,
+    "vague_brief": 0.0,
+    "wants_human": 0.0
+  },
+  "noise": 0.3,
+  "talker": "qwen/qwen3.8-27b",
+  "caller": "openai/gpt-oss-20b",
+  "seed": 7
+}

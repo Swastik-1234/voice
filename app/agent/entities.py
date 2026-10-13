@@ -89,9 +89,12 @@ def _words_to_number(tokens: list[str]) -> tuple[float | None, int]:
     return total + current + mod, i
 
 
+_DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+
+
 def extract_quantities(text: str) -> list[dict]:
     """All "<number> <unit>" mentions, e.g. 'dhai hazaar kilo' -> {'value': 2500, 'unit': 'kg'}."""
-    toks = _TOKEN.findall(text)
+    toks = _TOKEN.findall(text.translate(_DEVANAGARI_DIGITS))
     out, i = [], 0
     while i < len(toks):
         val, n = _words_to_number(toks[i:])

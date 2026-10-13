@@ -2,6 +2,10 @@
 
 nova-3 + language=multi handles Hindi-English code-switching ("500 piece chahiye, rate kya hai").
 We still do our OWN end-of-turn decision in the orchestrator; Deepgram's speech_final is only one signal.
+
+Resilience: if Deepgram closes the socket mid-call (network blip, server-side close), we reconnect
+automatically and shift the new connection's word timestamps by the audio already sent, so the
+caller-side timeline (near-field gating, de-duplication) stays continuous.
 """
 from __future__ import annotations
 
@@ -25,8 +29,13 @@ class DeepgramSTT(STTStream):
         self.ws = None
         self._reader: asyncio.Task | None = None
         self._keepalive: asyncio.Task | None = None
+        self.closing = False
+        self.audio_s = 0.0          # seconds of audio sent over the whole call
+        self.time_offset = 0.0      # audio_s at the moment the current connection opened
+        self.reconnects = 0
+        self._reconnecting = False
 
-    async def start(self) -> None:
+    def _url(self) -> str:
         params = [
             ("model", settings.deepgram_model),
             ("language", settings.deepgram_language),
@@ -39,56 +48,90 @@ class DeepgramSTT(STTStream):
             ("endpointing", 300),
             ("vad_events", "true"),
         ]
-        # Keyterm prompting biases recognition toward domain words (product names, units):
+        # Keyterm prompting biases recognition toward domain words (product names, units, cities):
         # a cheap fix for IndiaMART's "similar-sounding product term" failure mode.
         for t in self.keyterms[:50]:
             params.append(("keyterm", t))
-        url = "wss://api.deepgram.com/v1/listen?" + urlencode(params)
-        self.ws = await connect(url, additional_headers={"Authorization": f"Token {settings.deepgram_api_key}"},
-                                max_size=None)
-        self._reader = asyncio.create_task(self._read_loop())
-        self._keepalive = asyncio.create_task(self._keepalive_loop())
+        return "wss://api.deepgram.com/v1/listen?" + urlencode(params)
+
+    async def start(self) -> None:
+        self.ws = await connect(self._url(), max_size=None,
+                                additional_headers={"Authorization": f"Token {settings.deepgram_api_key}"})
+        self.time_offset = self.audio_s
+        self._reader = asyncio.create_task(self._read_loop(self.ws))
+        if self._keepalive is None:
+            self._keepalive = asyncio.create_task(self._keepalive_loop())
 
     async def _keepalive_loop(self):
-        try:
-            while True:
-                await asyncio.sleep(5)
+        while not self.closing:
+            await asyncio.sleep(5)
+            try:
                 await self.ws.send(json.dumps({"type": "KeepAlive"}))
-        except Exception:
-            pass
+            except Exception:
+                pass
 
-    async def _read_loop(self):
+    async def _read_loop(self, ws):
         try:
-            async for raw in self.ws:
+            async for raw in ws:
                 msg = json.loads(raw)
-                if msg.get("type") != "Results":
+                kind = msg.get("type")
+                if kind != "Results":
+                    if kind not in ("SpeechStarted", "UtteranceEnd", "Metadata"):
+                        log.warning("deepgram message: %s", str(msg)[:300])
                     continue
                 alt = msg["channel"]["alternatives"][0]
                 text = alt.get("transcript", "").strip()
                 if not text and not msg.get("is_final"):
                     continue
-                await self.on_event(TranscriptEvent(
-                    text=text,
-                    is_final=bool(msg.get("is_final")),
-                    speech_final=bool(msg.get("speech_final")),
-                    confidence=float(alt.get("confidence", 1.0)),
-                    words=alt.get("words", []),
-                ))
-        except Exception as e:  # connection closed or bad frame
-            log.info("deepgram reader stopped: %s", e)
+                words = [{**w, "start": w["start"] + self.time_offset, "end": w["end"] + self.time_offset}
+                         for w in alt.get("words", [])]
+                try:
+                    await self.on_event(TranscriptEvent(
+                        text=text, is_final=bool(msg.get("is_final")), speech_final=bool(msg.get("speech_final")),
+                        confidence=float(alt.get("confidence", 1.0)), words=words))
+                except Exception:
+                    log.exception("transcript handler failed")   # never let a handler bug kill STT
+            log.warning("deepgram closed: code=%s reason=%s", ws.close_code, ws.close_reason)
+        except Exception as e:
+            log.warning("deepgram reader error: %r", e)
+        if not self.closing and ws is self.ws:
+            await self._reconnect()
+
+    async def _reconnect(self):
+        if self._reconnecting:
+            return
+        self._reconnecting = True
+        for attempt in range(5):
+            try:
+                await asyncio.sleep(0.2 * (attempt + 1))
+                await self.start()
+                self.reconnects += 1
+                log.warning("deepgram reconnected (#%d) at audio t=%.1fs", self.reconnects, self.audio_s)
+                break
+            except Exception as e:
+                log.warning("deepgram reconnect failed: %r", e)
+        self._reconnecting = False
 
     async def send_audio(self, pcm16: bytes) -> None:
-        if self.ws:
-            await self.ws.send(pcm16)
+        self.audio_s += len(pcm16) / 2 / settings.mic_sample_rate
+        if self.ws and not self._reconnecting:
+            try:
+                await self.ws.send(pcm16)
+            except Exception:
+                if not self.closing:
+                    asyncio.create_task(self._reconnect())
 
     async def finalize(self) -> None:
         if self.ws:
-            await self.ws.send(json.dumps({"type": "Finalize"}))
+            try:
+                await self.ws.send(json.dumps({"type": "Finalize"}))
+            except Exception:
+                pass
 
     async def close(self) -> None:
-        for t in (self._keepalive,):
-            if t:
-                t.cancel()
+        self.closing = True
+        if self._keepalive:
+            self._keepalive.cancel()
         if self.ws:
             try:
                 await self.ws.send(json.dumps({"type": "CloseStream"}))

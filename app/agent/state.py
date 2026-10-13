@@ -59,6 +59,12 @@ Raise interest for good discovery and relevant value; drop patience for long mon
 }
 
 
+def build_messages(history: list[dict], hints: str) -> list[dict]:
+    """Exactly what the talker LLM sees on every turn: live calls, the gym and the fine-tuning data all
+    use this one function, so the small model is trained on the same input format it will serve."""
+    return history[:-1] + [{"role": "system", "content": hints}] + history[-1:]
+
+
 async def update(llm: LLM, pb: Playbook, history: list[dict]) -> dict:
     convo = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in history[-8:] if m["role"] != "system")
     extra = ""
