@@ -51,7 +51,7 @@ def generate(rows, path, n_samples=1, temperature=0.7, limit=None):
             ids = tok.apply_chat_template(prompt, add_generation_prompt=True, return_tensors="pt").to("cuda")
             outs = []
             for _ in range(n_samples):
-                g = model.generate(input_ids=ids, max_new_tokens=120, do_sample=True, temperature=temperature, top_p=0.9)
+                g = model.generate(input_ids=ids, max_new_tokens=90, do_sample=True, temperature=temperature, top_p=0.9)
                 outs.append(tok.decode(g[0, ids.shape[1]:], skip_special_tokens=True).strip())
             f.write(json.dumps({"prompt": prompt, "reference": r["messages"][-1]["content"]
                                 if r["messages"][-1]["role"] == "assistant" else None, "outputs": outs},
@@ -66,7 +66,13 @@ model = FastLanguageModel.get_peft_model(
     model, r=16, lora_alpha=32, lora_dropout=0, bias="none", use_gradient_checkpointing="unsloth",
     target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"], random_state=0)
 
-fmt = lambda b: {"text": [tok.apply_chat_template(m, tokenize=False) for m in b["messages"]]}
+def render(m):
+    # Qwen3's shared chat template inserts an empty "<think>\n\n</think>\n\n" before the last assistant turn;
+    # the Instruct-2507 model is served WITHOUT it, so strip it to keep training == inference format.
+    return tok.apply_chat_template(m, tokenize=False).replace("<think>\n\n</think>\n\n", "")
+
+
+fmt = lambda b: {"text": [render(m) for m in b["messages"]]}
 train = load_dataset("json", data_files=f"{data_dir}/sft_train.jsonl")["train"].map(fmt, batched=True)
 val = load_dataset("json", data_files=f"{data_dir}/sft_val.jsonl")["train"].map(fmt, batched=True)
 print("train examples:", len(train), "val examples:", len(val))
@@ -79,10 +85,18 @@ trainer = SFTTrainer(
         learning_rate=2e-4, lr_scheduler_type="cosine", warmup_ratio=0.05, logging_steps=5,
         eval_strategy="epoch" if not QUICK else "no", save_strategy="no", fp16=not torch.cuda.is_bf16_supported(),
         bf16=torch.cuda.is_bf16_supported(), optim="adamw_8bit", weight_decay=0.01, seed=0, output_dir=f"{OUT}/ckpt",
-        report_to="none"),
+        report_to="none", packing=False, padding_free=False),   # padding-free mis-aligned the response mask (v1 bug)
 )
 # loss only on the agent's replies, never on the system prompt / caller text / hints
 trainer = train_on_responses_only(trainer, instruction_part="<|im_start|>user\n", response_part="<|im_start|>assistant\n")
+
+# Sanity check BEFORE spending GPU hours: the trained-on tokens must be exactly the agent's replies.
+ex = trainer.train_dataset[0]
+trained = tok.decode([i for i, l in zip(ex["input_ids"], ex["labels"]) if l != -100])
+print("TRAINED-ON TOKENS (example 0):", repr(trained[:400]))
+last_reply = train[0]["messages"][-1]["content"].strip()
+assert last_reply[:30] in trained and "<|im_start|>user" not in trained and "tool_call" not in trained \
+    and "<think>" not in trained, "response mask / template is wrong"
 stats = trainer.train()
 eval_loss = trainer.evaluate().get("eval_loss") if len(val) else None
 
@@ -90,7 +104,7 @@ eval_loss = trainer.evaluate().get("eval_loss") if len(val) else None
 generate(val_rows, f"{OUT}/gen_sft_val.jsonl", limit=8 if QUICK else None)
 dpo_rows = load_jsonl(f"{data_dir}/dpo_prompts.jsonl")
 if dpo_rows:
-    generate(dpo_rows, f"{OUT}/dpo_candidates.jsonl", n_samples=4, temperature=1.0, limit=10 if QUICK else None)
+    generate(dpo_rows, f"{OUT}/dpo_candidates.jsonl", n_samples=4, temperature=1.0, limit=10 if QUICK else 150)
 
 # 4) save
 model.save_pretrained(f"{OUT}/asha-sft-lora")

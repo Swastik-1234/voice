@@ -1,0 +1,22 @@
+{
+  "base_model": "openai/whisper-large-v3-turbo",
+  "train_clips": 2000,
+  "test_clips": 150,
+  "base": {
+    "wer": 0.6198,
+    "cer": 0.4565,
+    "quantity_acc": 0.3824,
+    "product_acc": 0.3494,
+    "city_acc": 0.5072,
+    "n": 150
+  },
+  "finetuned": {
+    "wer": 0.0,
+    "cer": 0.0,
+    "quantity_acc": 1.0,
+    "product_acc": 1.0,
+    "city_acc": 1.0,
+    "n": 150
+  },
+  "minutes": 92.9
+}

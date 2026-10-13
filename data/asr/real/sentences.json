@@ -1,0 +1,202 @@
+[
+ {
+  "text": "हाँ, पाँच सौ kg ही चाहिए।",
+  "quantity": {
+   "value": 500.0,
+   "unit": "kg"
+  },
+  "id": "r00"
+ },
+ {
+  "text": "हाँ, लेकिन quantity पंद्रह सौ मीटर है, डेढ़ सौ नहीं।",
+  "quantity": {
+   "value": 1500.0,
+   "unit": "meter"
+  },
+  "id": "r01"
+ },
+ {
+  "text": "जी, पाँच सौ piece ही हैं। अब ये बताइए कि इसका price क्या रहेगा?",
+  "quantity": {
+   "value": 500.0,
+   "unit": "piece"
+  },
+  "id": "r02"
+ },
+ {
+  "text": "हाँ जी, fifty piece, Coimbatore। Resale के लिए चाहिए।",
+  "quantity": {
+   "value": 50.0,
+   "unit": "piece"
+  },
+  "id": "r03"
+ },
+ {
+  "text": "पाँच सौ piece चाहिए।",
+  "quantity": {
+   "value": 500.0,
+   "unit": "piece"
+  },
+  "id": "r04"
+ },
+ {
+  "text": "मुझे डेढ़ सौ piece चाहिए।",
+  "quantity": {
+   "value": 150.0,
+   "unit": "piece"
+  },
+  "id": "r05"
+ },
+ {
+  "text": "नहीं नहीं, बीस tonne है, चालीस नहीं। और हाँ, delivery Nagpur में चाहिए।",
+  "quantity": {
+   "value": 20.0,
+   "unit": "tonne"
+  },
+  "id": "r06"
+ },
+ {
+  "text": "nahi, पंद्रह दिन, चालीस नहीं। और पांच सौ meter पहले ही बता दिया था।",
+  "quantity": {
+   "value": 500.0,
+   "unit": "meter"
+  },
+  "id": "r07"
+ },
+ {
+  "text": "हाँ, पंद्रह सौ piece ही चाहिए। ये मुझे client project के लिए चाहिए।",
+  "quantity": {
+   "value": 1500.0,
+   "unit": "piece"
+  },
+  "id": "r08"
+ },
+ {
+  "text": "हाँ, पांच सौ piece सही है। और resale trading के लिए है।",
+  "quantity": {
+   "value": 500.0,
+   "unit": "piece"
+  },
+  "id": "r09"
+ },
+ {
+  "text": "नहीं नहीं, तीस छह W है, तीन छह zero नहीं। और quantity दस piece चाहिए।",
+  "quantity": {
+   "value": 10.0,
+   "unit": "piece"
+  },
+  "id": "r10"
+ },
+ {
+  "text": "पाँच सौ meter चाहिए।",
+  "quantity": {
+   "value": 500.0,
+   "unit": "meter"
+  },
+  "id": "r11"
+ },
+ {
+  "text": "नहीं नहीं, दस piece चाहिए।",
+  "quantity": {
+   "value": 10.0,
+   "unit": "piece"
+  },
+  "id": "r12"
+ },
+ {
+  "text": "शुरू में मैंने बीस piece सोचा था, पर नहीं, दस piece ही चाहिए।",
+  "quantity": {
+   "value": 20.0,
+   "unit": "piece"
+  },
+  "id": "r13"
+ },
+ {
+  "text": "नहीं, डेढ़ सौ नहीं, पंद्रह सौ piece चाहिए। और हाँ, delivery कानपुर में ही चाहिए।",
+  "quantity": {
+   "value": 1500.0,
+   "unit": "piece"
+  },
+  "id": "r14"
+ },
+ {
+  "text": "पाँच टन है, पच्चीस नहीं।",
+  "quantity": {
+   "value": 5.0,
+   "unit": "tonne"
+  },
+  "id": "r15"
+ },
+ {
+  "text": "पच्चीस piece चाहिए मुझे.",
+  "quantity": {
+   "value": 25.0,
+   "unit": "piece"
+  },
+  "id": "r16"
+ },
+ {
+  "text": "नहीं, पच्चीस piece ही चाहिए। delivery Kanpur में करनी है।",
+  "quantity": {
+   "value": 25.0,
+   "unit": "piece"
+  },
+  "id": "r17"
+ },
+ {
+  "text": "नहीं, quantity 1500 piece है, 15,000 नहीं। और delivery Ludhiana में चाहिए।",
+  "quantity": {
+   "value": 1500.0,
+   "unit": "piece"
+  },
+  "id": "r18"
+ },
+ {
+  "text": "हाँ, 1500 पीस, एयर कम्प्रेसर ही, Kanpur में।",
+  "quantity": {
+   "value": 1500.0,
+   "unit": "piece"
+  },
+  "id": "r19"
+ },
+ {
+  "text": "हाँ हाँ, 1500 piece सही है।",
+  "quantity": {
+   "value": 1500.0,
+   "unit": "piece"
+  },
+  "id": "r20"
+ },
+ {
+  "text": "हाँ, 500 meter ही चाहिए। 2 mm thickness वाला।",
+  "quantity": {
+   "value": 500.0,
+   "unit": "meter"
+  },
+  "id": "r21"
+ },
+ {
+  "text": "नहीं, 500 piece ही चाहिए। और हाँ, delivery Pune में ही होनी है।",
+  "quantity": {
+   "value": 500.0,
+   "unit": "piece"
+  },
+  "id": "r22"
+ },
+ {
+  "text": "नहीं नहीं, 500 meter चाहिए।",
+  "quantity": {
+   "value": 500.0,
+   "unit": "meter"
+  },
+  "id": "r23"
+ },
+ {
+  "text": "ये 5000 kg weight के हिसाब से है। और purpose मेरा resale और trading का है।",
+  "quantity": {
+   "value": 5000.0,
+   "unit": "kg"
+  },
+  "id": "r24"
+ }
+]

@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -52,6 +52,34 @@ async def modes():
     return {"modes": catalogue_of_modes(),
             "providers": {"stt": settings.stt_provider, "llm": settings.talker.split(",")[0],
                           "tts": settings.tts_provider}}
+
+
+REAL_DIR = ROOT / "data" / "asr" / "real"
+
+
+@app.get("/record")
+async def record_page():
+    return FileResponse(ROOT / "web" / "record.html")
+
+
+@app.get("/api/asr-test/sentences")
+async def asr_sentences():
+    data = json.loads((REAL_DIR / "sentences.json").read_text())
+    for d in data:
+        d["recorded"] = (REAL_DIR / f"{d['id']}.wav").exists()
+    return data
+
+
+@app.post("/api/asr-test/{sid}")
+async def asr_upload(sid: str, req: Request):
+    """Browser posts 16 kHz mono PCM16; we store it as WAV for the ASR evaluation."""
+    import wave
+    if not sid.isalnum():
+        raise HTTPException(400)
+    pcm = await req.body()
+    with wave.open(str(REAL_DIR / f"{sid}.wav"), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(pcm)
+    return {"ok": True, "seconds": round(len(pcm) / 32000, 2)}
 
 
 @app.get("/api/calls")

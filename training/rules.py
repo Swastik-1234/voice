@@ -27,6 +27,8 @@ def check_turn(output: str, hints: str = "", turn_index: int = 1, mode: str = "b
         v.append("empty")
     if re.search(r"[*#`]|^\s*[-•]\s", spoken, re.M):
         v.append("markdown")
+    if re.search(r"</?[a-z_]+>|<\|[a-z_]+\|>", output):      # leaked special tokens: <tool_call>, <|im_end|>, <think>
+        v.append("special_token_leak")
     if re.match(r"\s*(the (user|caller|buyer)|user:|assistant:|note:|summary:|\()", spoken, re.I):
         v.append("narration")
     if len(words) > 35:
