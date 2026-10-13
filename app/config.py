@@ -29,7 +29,9 @@ class Settings:
     talker: str = os.getenv("TALKER", "sarvam:sarvam-105b-conversations,groq:openai/gpt-oss-20b")
     state_llm: str = os.getenv("STATE_LLM", "groq:openai/gpt-oss-120b,sarvam:sarvam-105b")
     judge_llm: str = os.getenv("JUDGE_LLM", "sarvam:sarvam-105b,groq:openai/gpt-oss-120b")
-    gym_caller_llm: str = os.getenv("GYM_CALLER_LLM", "groq:openai/gpt-oss-20b,sarvam:sarvam-105b")
+    # batch jobs (gym, data generation): Sarvam first - it limits requests/min, not tokens/min
+    gym_caller_llm: str = os.getenv("GYM_CALLER_LLM", "sarvam:sarvam-105b,groq:openai/gpt-oss-20b")
+    gym_state_llm: str = os.getenv("GYM_STATE_LLM", "sarvam:sarvam-105b,groq:openai/gpt-oss-120b")
     ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")
     vllm_base_url: str = os.getenv("VLLM_BASE_URL", "http://localhost:8000/v1")
 

@@ -59,10 +59,32 @@ Raise interest for good discovery and relevant value; drop patience for long mon
 }
 
 
-def build_messages(history: list[dict], hints: str) -> list[dict]:
+HINT_PREFIX = "[CALL STATE - private, never read aloud]"
+
+
+def build_messages(history: list[dict], hints: str, student: bool = False) -> list[dict]:
     """Exactly what the talker LLM sees on every turn: live calls, the gym and the fine-tuning data all
     use this one function, so the small model is trained on the same input format it will serve."""
-    return history[:-1] + [{"role": "system", "content": hints}] + history[-1:]
+    msgs = history[:-1] + [{"role": "system", "content": hints}] + history[-1:]
+    return to_student_messages(msgs) if student else msgs
+
+
+def to_student_messages(msgs: list[dict]) -> list[dict]:
+    """Student chat format: one system prompt at the top; the per-turn private hint is folded into the
+    caller's message. Many small-model chat templates reject system messages mid-conversation, and a
+    fixed system prefix keeps the KV/prefix cache warm across turns when serving locally."""
+    out = [msgs[0]]
+    pending_hint = None
+    for m in msgs[1:]:
+        if m["role"] == "system":
+            pending_hint = m["content"]
+            continue
+        if m["role"] == "user" and pending_hint:
+            out.append({"role": "user", "content": f"{HINT_PREFIX}\n{pending_hint}\n\n[CALLER]: {m['content']}"})
+            pending_hint = None
+        else:
+            out.append(dict(m))
+    return out
 
 
 async def update(llm: LLM, pb: Playbook, history: list[dict]) -> dict:
@@ -77,7 +99,7 @@ async def update(llm: LLM, pb: Playbook, history: list[dict]) -> dict:
         {"role": "user", "content": f"Current JSON: {json.dumps(pb.slots, ensure_ascii=False)}\n\nConversation:\n{convo}"},
     ]
     try:
-        out = await llm.complete_json(msgs)
+        out = await llm.complete_json(msgs, reasoning=None)   # extraction needs no thinking
     except Exception as e:
         log.warning("state update failed: %s", e)
         return {}

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from typing import AsyncIterator, Awaitable, Callable
 
 from openai import AsyncOpenAI
@@ -62,7 +63,14 @@ class OpenAICompatLLM(LLM):
         resp = await self.client.chat.completions.create(
             model=self.model, messages=messages, temperature=temperature, max_tokens=max_tokens,
             extra_body=extra_for(self.provider, self.model, reasoning))
-        return resp.choices[0].message.content or ""
+        ch = resp.choices[0]
+        if ch.finish_reason == "length" and not (ch.message.content or "").strip():
+            # reasoning tokens ate the whole budget: retry once without reasoning and a bigger budget
+            resp = await self.client.chat.completions.create(
+                model=self.model, messages=messages, temperature=temperature, max_tokens=max_tokens * 2,
+                extra_body=extra_for(self.provider, self.model, None))
+            ch = resp.choices[0]
+        return ch.message.content or ""
 
     async def stream(self, messages, temperature: float = 0.6, max_tokens: int = 220) -> AsyncIterator[str]:
         resp = await self.client.chat.completions.create(
@@ -87,16 +95,37 @@ class OpenAICompatLLM(LLM):
             resp = await self.client.chat.completions.create(
                 model=self.model, messages=messages + [{"role": "user", "content": "Reply with ONLY the JSON object."}],
                 temperature=temperature, max_tokens=max_tokens, extra_body=extra)
-        return parse_json(resp.choices[0].message.content or "{}")
+        out = parse_json(resp.choices[0].message.content or "{}")
+        if not out and resp.choices[0].finish_reason == "length":
+            # truncated JSON (reasoning + long output > budget): retry with double budget, no reasoning
+            resp = await self.client.chat.completions.create(
+                model=self.model, messages=messages, temperature=temperature, max_tokens=max_tokens * 2,
+                response_format={"type": "json_object"}, extra_body=extra_for(self.provider, self.model, None))
+            out = parse_json(resp.choices[0].message.content or "{}")
+        return out
 
 
 class ChainLLM(LLM):
     """Ordered fallback chain of OpenAICompatLLM. `on_fallback(detail)` lets the caller log/emit events."""
 
+    # circuit breaker: a member that returned 429 is skipped until its cooldown expires
+    _cooldown_until: dict[str, float] = {}
+
     def __init__(self, members: list[OpenAICompatLLM], on_fallback: Callable[[str], Awaitable[None]] | None = None):
         self.members = members
         self.on_fallback = on_fallback
         self.last_used: str | None = None
+
+    def _available(self) -> list[OpenAICompatLLM]:
+        now = time.time()
+        live = [m for m in self.members if ChainLLM._cooldown_until.get(m.name, 0) <= now]
+        return live or self.members[-1:]
+
+    @staticmethod
+    def _trip(m: OpenAICompatLLM, err: str):
+        if "429" in err or "rate limit" in err.lower():
+            daily = "per day" in err.lower() or "TPD" in err or "RPD" in err
+            ChainLLM._cooldown_until[m.name] = time.time() + (1800 if daily else 30)
 
     @property
     def name(self) -> str:
@@ -114,8 +143,9 @@ class ChainLLM(LLM):
     async def stream(self, messages, **kw) -> AsyncIterator[str]:
         """The first ~15 chars are buffered so a truncated reply ("Bha" + stop) is never spoken; on an error
         or truncation BEFORE anything was released, the next member is tried."""
-        for i, m in enumerate(self.members):
-            last = i == len(self.members) - 1
+        members = self._available()
+        for i, m in enumerate(members):
+            last = i == len(members) - 1
             buf, released = "", False
             try:
                 async for tok in m.stream(messages, **kw):
@@ -137,23 +167,26 @@ class ChainLLM(LLM):
             except Exception as e:
                 if released:
                     raise
-                reason = str(e)[:160]
+                reason = str(e)[:300]
+                self._trip(m, reason)
             if not last:
-                await self._fell_back(m, reason)
+                await self._fell_back(m, reason[:160])
 
     async def _first_ok(self, fn_name: str, messages, **kw):
         err = None
-        for i, m in enumerate(self.members):
+        members = self._available()
+        for i, m in enumerate(members):
             try:
                 out = await getattr(m, fn_name)(messages, **kw)
-                if out or i == len(self.members) - 1:
+                if out or i == len(members) - 1:
                     self.last_used = m.name
                     return out
                 err = "empty output"
             except Exception as e:
-                err = str(e)[:160]
-            if i < len(self.members) - 1:
-                await self._fell_back(m, err)
+                err = str(e)[:300]
+                self._trip(m, err)
+            if i < len(members) - 1:
+                await self._fell_back(m, err[:160])
         raise RuntimeError(f"all LLMs failed: {err}")
 
     async def complete(self, messages, **kw) -> str:
@@ -173,11 +206,11 @@ def parse_spec(spec: str) -> list[tuple[str, str]]:
 
 
 def chain(spec: str, max_retries: int = 1, on_fallback=None) -> ChainLLM:
-    members = []
-    for provider, model in parse_spec(spec):
-        key = {"groq": settings.groq_api_key, "sarvam": settings.sarvam_api_key}.get(provider, "local")
-        if key:                                       # skip providers we have no key for
-            members.append(OpenAICompatLLM(provider, model, max_retries))
+    """Only the LAST member retries (SDK backoff honours retry-after); earlier members fail fast so the
+    chain moves on immediately instead of sleeping on a rate-limited provider."""
+    usable = [(p, m) for p, m in parse_spec(spec)
+              if {"groq": settings.groq_api_key, "sarvam": settings.sarvam_api_key}.get(p, "local")]
+    members = [OpenAICompatLLM(p, m, max_retries if i == len(usable) - 1 else 0) for i, (p, m) in enumerate(usable)]
     if not members:
         raise RuntimeError(f"no usable provider in {spec!r}")
     return ChainLLM(members, on_fallback)

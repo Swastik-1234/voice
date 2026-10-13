@@ -80,11 +80,12 @@ Return JSON:
   "missed_opportunities": ["..."], "summary": "2 sentences"}}"""},
         {"role": "user", "content": f"Final structured state: {json.dumps(rec['slots'], ensure_ascii=False)}\n\nTRANSCRIPT:\n{_fmt_transcript(rec)}"},
     ]
-    return await llm.complete_json(msgs, max_tokens=4000, reasoning="high")
+    return await llm.complete_json(msgs, max_tokens=6000, reasoning="low")
 
 
 async def build(llm: LLM, rec: dict) -> dict:
-    card = {"call_id": rec["call_id"], "mode": rec["mode"], "speech": speech_metrics.compute(rec)}
+    card = {"call_id": rec["call_id"], "mode": rec["mode"], "ai_role": rec.get("ai_role", "agent"),
+            "slots": rec.get("slots"), "speech": speech_metrics.compute(rec)}
     try:
         card["judge"] = await judge(llm, rec)
     except Exception as e:

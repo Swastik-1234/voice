@@ -378,7 +378,9 @@ class CallSession:
     async def _reply(self, hints: str, m: TurnMetrics, t_last_voice: float):
         t_commit = time.monotonic()
         # hints go BEFORE the caller's latest words, so the model's last input is always the caller
-        msgs = call_state.build_messages(self.history, hints)
+        # local / fine-tuned students are served in the format they were trained on
+        student = getattr(self.llm, "members", [None])[0] is not None and self.llm.members[0].provider in ("ollama", "vllm")
+        msgs = call_state.build_messages(self.history, hints, student=student)
         self.tts_stream = await self.tts.new_stream(self.pb.voice_id, "hi")
         audio_task = asyncio.create_task(self._pump_audio(self.tts_stream, m, t_last_voice))
         full, buf, first_tok, first_push = "", "", None, None

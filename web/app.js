@@ -21,6 +21,22 @@ function fillScenarios() {
 }
 $("callBtn").onclick = () => ws ? endCall() : startCall();
 
+// ---------------------------------------------------------------- past calls
+async function loadPast() {
+  const calls = await fetch("/api/calls").then(r => r.json());
+  $("past").innerHTML = `<option value="">Past calls (${calls.length})…</option>` +
+    calls.map(c => `<option value="${c.call_id}">${c.call_id} · ${c.title} · ${Math.round(c.duration_s)}s</option>`).join("");
+}
+$("past").onchange = async (e) => {
+  if (!e.target.value) return;
+  const d = await fetch(`/api/calls/${e.target.value}`).then(r => r.json());
+  resetUI();
+  d.call.transcript.forEach(t => addMsg(t.role, t.text, t.role === "user" ? "caller" : (t.interrupted ? "AI · interrupted" : "AI"), t.interrupted));
+  renderSlots(d.call.slots);
+  if (d.scorecard) renderScorecard(d.scorecard);
+};
+loadPast();
+
 // ---------------------------------------------------------------- mic capture (AudioWorklet)
 const WORKLET = `
 class Mic extends AudioWorkletProcessor {
@@ -114,7 +130,7 @@ function onEvent(m) {
     case "metrics": addLatency(m); break;
     case "event": addEvent(m); break;
     case "agent_hangup": setTimeout(endCall, 400); break;
-    case "scorecard": renderScorecard(m); ws && ws.close(); break;
+    case "scorecard": renderScorecard(m); ws && ws.close(); loadPast(); break;
   }
 }
 function setOrb(s) { $("orb").className = "orb " + s; }
@@ -159,13 +175,29 @@ function renderScorecard(c) {
   const crit = Object.entries(j.scores || {}).map(([k, v]) => `
     <div class="crit"><div class="head"><span>${k.replace(/_/g, " ")}</span><span class="stars">${stars(v.score || 0)}</span></div>
     <q>${esc(v.evidence || "")}</q><div>${esc(v.comment || "")}</div></div>`).join("");
-  const tiles = [
-    ["Your talk ratio", sp.human_talk_ratio != null ? Math.round(sp.human_talk_ratio * 100) + "%" : "–"],
-    ["Pace", sp.human_wpm ? sp.human_wpm + " wpm" : "–"],
-    ["Questions asked", sp.human_questions], ["Filler words", sp.filler_count],
-    ["Longest monologue", sp.longest_monologue_s + " s"], ["Barge-ins", sp.barge_ins],
-    ["Agent latency p50", sp.agent_latency_p50_ms ? sp.agent_latency_p50_ms + " ms" : "–"],
-  ].map(([k, v]) => `<div class="tile"><span class="muted">${k}</span><b>${v ?? "–"}</b></div>`).join("");
+  const pct = (x) => x != null ? Math.round(x * 100) + "%" : "–";
+  let tiles;
+  if (c.mode === "trainer") {            // the HUMAN is being coached
+    tiles = [
+      ["Your talk ratio", pct(sp.human_talk_ratio)], ["Pace", sp.human_wpm ? sp.human_wpm + " wpm" : "–"],
+      ["Questions asked", sp.human_questions], ["Filler words", sp.filler_count],
+      ["Longest monologue", sp.longest_monologue_s + " s"], ["You interrupted", sp.barge_ins],
+    ];
+  } else {                               // the AI agent is being audited
+    const s = c.slots || {};
+    const fields = c.mode === "buyer_qualification" ? ["product", "quantity", "city", "timeline", "purpose"]
+                                                     : ["products", "pain_points", "recommended_package", "next_step"];
+    const got = fields.filter(f => s[f] && !(Array.isArray(s[f]) && !s[f].length)).length;
+    tiles = [
+      ["Lead fields captured", `${got}/${fields.length}`],
+      ...(c.mode === "buyer_qualification" ? [["Quantity read back", s.confirmed_quantity ? "✅ yes" : "❌ no"]] : []),
+      ["Agent talk share", sp.human_talk_ratio != null ? pct(1 - sp.human_talk_ratio) : "–"],
+      ["Agent latency p50", sp.agent_latency_p50_ms ? sp.agent_latency_p50_ms + " ms" : "–"],
+      ["Agent latency p95", sp.agent_latency_p95_ms ? sp.agent_latency_p95_ms + " ms" : "–"],
+      ["Caller interrupted agent", sp.barge_ins], ["Turns", sp.turns],
+    ];
+  }
+  tiles = tiles.map(([k, v]) => `<div class="tile"><span class="muted">${k}</span><b>${v ?? "–"}</b></div>`).join("");
   const imp = (j.improvements || []).map(i => `<li><b>${esc(i.at || "")}</b> instead of “${esc(i.instead_of || "")}” → try “${esc(i.try || "")}”</li>`).join("");
   const hr = c.hidden_reveal ? `<h3>What ${esc(c.hidden_reveal.persona)} was hiding</h3><div class="reveal">
       <div><b>Budget:</b> ₹${(c.hidden_reveal.true_budget_inr || 0).toLocaleString("en-IN")} ${c.hidden_reveal.uncovered.budget_uncovered ? "✅ uncovered" : "❌ missed"}</div>

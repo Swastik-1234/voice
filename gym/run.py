@@ -37,7 +37,7 @@ class Roles:
     """Same role chains as live calls (settings.talker etc.), with more retries for batch work."""
     def __init__(self, talker: str | None = None):
         self.talker = chain(talker or settings.talker, max_retries=6)
-        self.state = chain(settings.state_llm, max_retries=6)
+        self.state = chain(settings.gym_state_llm, max_retries=6)
         self.judge = chain(settings.judge_llm, max_retries=6)
         self.caller = chain(settings.gym_caller_llm, max_retries=6)
 
@@ -58,7 +58,7 @@ async def run_one(s: Scenario, R: Roles, noise: float, seed: int) -> dict:
     t0 = time.time()
     for _ in range(MAX_TURNS):
         said = MARKDOWN.sub("", await R.caller.complete(caller_messages(s, dialogue), temperature=0.8,
-                                                        max_tokens=400, reasoning="low")).strip()
+                                                        max_tokens=300, reasoning=None)).strip()
         caller_turns = sum(1 for w, _ in dialogue if w == "caller")
         agent_closed = bool(turns) and bool({"END_CALL", "HANDOFF", "WHATSAPP"} & set(TAG_RE.findall(turns[-1]["output"])))
         # premature hang-ups by the simulator would end calls before the agent can do its job
