@@ -102,9 +102,10 @@ class OpenAICompatLLM(LLM):
         if self.limiter:
             await self.limiter.wait()
 
-    async def complete(self, messages, temperature: float = 0.7, max_tokens: int = 300, reasoning: str | None = None) -> str:
+    async def complete(self, messages, temperature: float = 0.7, max_tokens: int = 300, reasoning: str | None = None,
+                       timeout: float = 30.0) -> str:
         await self._pace()
-        resp = await self.client.chat.completions.create(
+        resp = await self.client.with_options(timeout=timeout).chat.completions.create(
             model=self.model, messages=messages, temperature=temperature, max_tokens=max_tokens,
             extra_body=extra_for(self.provider, self.model, reasoning))
         ch = resp.choices[0]
@@ -134,25 +135,27 @@ class OpenAICompatLLM(LLM):
                 yield chunk.choices[0].delta.content
 
     async def complete_json(self, messages, temperature: float = 0.0, max_tokens: int = 1500,
-                            reasoning: str | None = "low") -> dict:
+                            reasoning: str | None = "low", timeout: float = 120.0) -> dict:
+        """Long structured outputs (judge scorecards: ~1-2k tokens) legitimately take 20-40 s."""
         """JSON output. Reasoning tokens count against max_tokens, so budget generously; if strict JSON mode
         fails validation, retry once without it and parse leniently."""
         extra = extra_for(self.provider, self.model, reasoning)
         await self._pace()
+        client = self.client.with_options(timeout=timeout)
         try:
-            resp = await self.client.chat.completions.create(
+            resp = await client.chat.completions.create(
                 model=self.model, messages=messages, temperature=temperature, max_tokens=max_tokens,
                 response_format={"type": "json_object"}, extra_body=extra)
         except Exception as e:
             if "json" not in str(e).lower():
                 raise
-            resp = await self.client.chat.completions.create(
+            resp = await client.chat.completions.create(
                 model=self.model, messages=messages + [{"role": "user", "content": "Reply with ONLY the JSON object."}],
                 temperature=temperature, max_tokens=max_tokens, extra_body=extra)
         out = parse_json(resp.choices[0].message.content or "{}")
         if not out and resp.choices[0].finish_reason == "length":
             # truncated JSON (reasoning + long output > budget): retry with double budget, no reasoning
-            resp = await self.client.chat.completions.create(
+            resp = await client.chat.completions.create(
                 model=self.model, messages=messages, temperature=temperature, max_tokens=max_tokens * 2,
                 response_format={"type": "json_object"}, extra_body=extra_for(self.provider, self.model, None))
             out = parse_json(resp.choices[0].message.content or "{}")

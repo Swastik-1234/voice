@@ -38,7 +38,7 @@ class Roles:
     def __init__(self, talker: str | None = None):
         self.talker = chain(talker or settings.talker, max_retries=6)
         self.state = chain(settings.gym_state_llm, max_retries=6)
-        self.judge = chain(settings.judge_llm, max_retries=6)
+        self.judge = chain(settings.judge_llm, max_retries=2)
         self.caller = chain(settings.gym_caller_llm, max_retries=6)
 
 
@@ -163,7 +163,7 @@ async def main(n: int, noise: float, judge: bool, concurrency: int, seed: int, t
                        "transcript": [{"role": "assistant" if w == "agent" else "user", "text": x, "t_start": k * 5}
                                       for k, (w, x) in enumerate(r["dialogue"])]}
                 try:
-                    r["judge"] = await scorecard.judge(R.judge, rec)
+                    r["judge"] = await asyncio.wait_for(scorecard.judge(R.judge, rec), 180)
                 except Exception as e:
                     r["judge"] = {"error": str(e)[:200]}
             results.append(r)
