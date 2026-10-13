@@ -20,8 +20,15 @@ import time
 
 subprocess.run("apt-get -qq update && apt-get -qq install -y espeak-ng > /dev/null", shell=True)
 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "peft", "jiwer", "soundfile", "librosa"], check=True)
-# Kokoro pins python<3.13 but is pure Python; Kaggle ships 3.13. Try anyway, fall back to MMS-only if it fails.
-subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--ignore-requires-python", "kokoro==0.9.4", "misaki[en]==0.9.4"])
+# The image's torchao is older than peft accepts; peft only needs it if present.
+subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "torchao"])
+# Kokoro pins python<3.13 but is pure Python; its English G2P needs spaCy (no py3.13 wheel). Install without
+# the English extras and stub spaCy - only the Hindi (espeak) path is used.
+subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--ignore-requires-python", "--no-deps",
+                "kokoro==0.9.4", "misaki==0.9.4"])
+subprocess.run([sys.executable, "-m", "pip", "install", "-q", "addict", "espeakng-loader", "phonemizer-fork", "num2words", "loguru"])
+import types  # noqa: E402
+sys.modules.setdefault("spacy", types.ModuleType("spacy"))
 
 import numpy as np  # noqa: E402
 import soundfile as sf  # noqa: E402
@@ -38,6 +45,12 @@ t0 = time.time()
 data_dir = os.path.dirname(glob.glob("/kaggle/input/**/utterances_train.jsonl", recursive=True)[0])
 sys.path.insert(0, data_dir)
 from entities import extract_quantities, same_quantity  # noqa: E402  (same parser as the live agent)
+ALIASES = json.load(open(f"{data_dir}/aliases.json"))
+
+
+def has(hyp: str, name: str) -> bool:
+    """Script-agnostic match: 'Indore' or 'इंदौर' both count (the downstream LLM understands either)."""
+    return any(a.lower() in hyp.lower() for a in ALIASES.get(name.lower(), [name.lower()]))
 
 train_rows = [json.loads(l) for l in open(f"{data_dir}/utterances_train.jsonl")][: 60 if QUICK else None]
 test_rows = [json.loads(l) for l in open(f"{data_dir}/test_audio/manifest.jsonl")][: 20 if QUICK else None]
@@ -110,6 +123,12 @@ print("synthesised:", len(train_audio), f"in {time.time() - t0:.0f}s", "| kokoro
 if not train_audio:
     raise SystemExit("no training audio could be synthesised")
 
+# free the TTS models: the T4 has 15 GB and Whisper training needs all of it
+import gc  # noqa: E402
+kokoro = mms = None
+gc.collect()
+torch.cuda.empty_cache()
+
 # ------------------------------------------------------------------ 2. Whisper + LoRA
 from peft import LoraConfig, get_peft_model  # noqa: E402
 from transformers import WhisperForConditionalGeneration, WhisperProcessor  # noqa: E402
@@ -151,10 +170,10 @@ def score(hyps, rows):
             q_ok += any(same_quantity(q, e["quantity"]) for q in qs)
         if e.get("product"):
             p_n += 1
-            p_ok += e["product"].lower() in h.lower()
+            p_ok += has(h, e["product"])
         if e.get("city"):
             c_n += 1
-            c_ok += e["city"].lower() in h.lower()
+            c_ok += has(h, e["city"])
     return {"wer": round(jiwer.wer(refs, hyps), 4), "cer": round(jiwer.cer(refs, hyps), 4),
             "quantity_acc": round(q_ok / max(1, q_n), 4), "product_acc": round(p_ok / max(1, p_n), 4),
             "city_acc": round(c_ok / max(1, c_n), 4), "n": len(rows)}
@@ -167,13 +186,16 @@ print("BASE:", base_scores)
 model = get_peft_model(model, LoraConfig(r=32, lora_alpha=64, lora_dropout=0.05,
                                          target_modules=["q_proj", "k_proj", "v_proj", "out_proj", "fc1", "fc2"]))
 model.print_trainable_parameters()
+model.base_model.model.config.use_cache = False
+model.base_model.model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+model.base_model.model.enable_input_require_grads()
 for n, p in model.named_parameters():          # LoRA params in fp32 for stable fp16 mixed-precision training
     if p.requires_grad:
         p.data = p.data.float()
 
 opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=1e-4, weight_decay=0.01)
 scaler = torch.cuda.amp.GradScaler()
-EPOCHS, BS, ACC = (1 if QUICK else 3), 8, 2
+EPOCHS, BS, ACC = (1 if QUICK else 3), 4, 4      # effective batch 16
 steps_total = EPOCHS * (len(train_audio) // BS) // ACC
 sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=1e-4, total_steps=max(1, steps_total), pct_start=0.1)
 prefix = proc.tokenizer.prefix_tokens          # <|startoftranscript|><|hi|><|transcribe|><|notimestamps|>
@@ -203,6 +225,7 @@ for ep in range(EPOCHS):
             if step % 20 == 0:
                 print(f"epoch {ep} step {step}/{steps_total} loss {loss.item() * ACC:.3f}  {time.time() - t0:.0f}s")
 
+model.base_model.model.config.use_cache = True
 ft_hyps = transcribe(model, [a for a, _ in test_audio])
 ft_scores = score(ft_hyps, [r for _, r in test_audio])
 print("FINE-TUNED:", ft_scores)

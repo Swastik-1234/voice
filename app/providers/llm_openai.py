@@ -41,6 +41,8 @@ def make_client(provider: str, max_retries: int = 2) -> AsyncOpenAI:
                            max_retries=max_retries, default_headers={"api-subscription-key": settings.sarvam_api_key}, timeout=TIMEOUT)
     if provider == "ollama":
         return AsyncOpenAI(base_url=settings.ollama_base_url, api_key="ollama", max_retries=max_retries, timeout=TIMEOUT)
+    if provider == "mlx":
+        return AsyncOpenAI(base_url=settings.mlx_base_url, api_key="mlx", max_retries=max_retries, timeout=TIMEOUT)
     if provider == "vllm":
         return AsyncOpenAI(base_url=settings.vllm_base_url, api_key="vllm", max_retries=max_retries, timeout=TIMEOUT)
     raise ValueError(f"unknown llm provider {provider}")
@@ -59,6 +61,34 @@ def extra_for(provider: str, model: str, reasoning: str | None = None) -> dict |
     return None
 
 
+class RateLimiter:
+    """Client-side pacing (per process, per provider). Staying under a provider's requests/minute limit is
+    much cheaper than hitting 429s and cascading into fallbacks whose quotas may also be spent."""
+    _limiters: dict[str, "RateLimiter"] = {}
+
+    def __init__(self, rpm: float):
+        self.interval = 60.0 / rpm
+        self.next_at = 0.0
+        self.lock = asyncio.Lock()
+
+    @classmethod
+    def for_provider(cls, provider: str) -> "RateLimiter | None":
+        rpm = {"sarvam": settings.sarvam_rpm}.get(provider)
+        if not rpm:
+            return None
+        if provider not in cls._limiters:
+            cls._limiters[provider] = cls(rpm)
+        return cls._limiters[provider]
+
+    async def wait(self):
+        async with self.lock:
+            now = time.monotonic()
+            delay = self.next_at - now
+            self.next_at = max(now, self.next_at) + self.interval
+        if delay > 0:
+            await asyncio.sleep(delay)
+
+
 class OpenAICompatLLM(LLM):
     """One provider + one model."""
 
@@ -66,8 +96,14 @@ class OpenAICompatLLM(LLM):
         self.provider, self.model = provider, model
         self.client = make_client(provider, max_retries)
         self.name = f"{provider}:{model}"
+        self.limiter = RateLimiter.for_provider(provider)
+
+    async def _pace(self):
+        if self.limiter:
+            await self.limiter.wait()
 
     async def complete(self, messages, temperature: float = 0.7, max_tokens: int = 300, reasoning: str | None = None) -> str:
+        await self._pace()
         resp = await self.client.chat.completions.create(
             model=self.model, messages=messages, temperature=temperature, max_tokens=max_tokens,
             extra_body=extra_for(self.provider, self.model, reasoning))
@@ -82,6 +118,7 @@ class OpenAICompatLLM(LLM):
 
     async def stream(self, messages, temperature: float = 0.6, max_tokens: int = 220,
                      first_token_timeout: float = 8.0) -> AsyncIterator[str]:
+        await self._pace()
         resp = await asyncio.wait_for(self.client.chat.completions.create(
             model=self.model, messages=messages, stream=True, temperature=temperature, max_tokens=max_tokens,
             extra_body=extra_for(self.provider, self.model)), first_token_timeout)
@@ -101,6 +138,7 @@ class OpenAICompatLLM(LLM):
         """JSON output. Reasoning tokens count against max_tokens, so budget generously; if strict JSON mode
         fails validation, retry once without it and parse leniently."""
         extra = extra_for(self.provider, self.model, reasoning)
+        await self._pace()
         try:
             resp = await self.client.chat.completions.create(
                 model=self.model, messages=messages, temperature=temperature, max_tokens=max_tokens,

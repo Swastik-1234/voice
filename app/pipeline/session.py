@@ -164,6 +164,11 @@ class CallSession:
         await self.send_json({"type": "ready", "call_id": self.id, "mode": self.pb.id, "title": self.pb.title,
                               "ai_role": self.pb.ai_role, "slots": self.pb.slots})
         self._turn_loop = asyncio.create_task(self._turn_loop_fn())
+        if getattr(self.llm, "members", None) and self.llm.members[0].provider in ("mlx", "ollama", "vllm"):
+            # on-device LLM: prefill the KV cache with the system prompt while the opening line is playing,
+            # so the first real turn only processes the caller's words (2.5 s -> ~0.7 s first token)
+            warm = [self.history[0], {"role": "assistant", "content": self.pb.opening or "."}, {"role": "user", "content": "."}]
+            asyncio.create_task(self.llm.members[0].complete(call_state.to_student_messages(warm), max_tokens=1))
         if self.pb.opening:
             await self._set_state("thinking")
             self.reply_task = asyncio.create_task(self._speak(self.pb.opening, metrics=None))
@@ -388,7 +393,7 @@ class CallSession:
         t_commit = time.monotonic()
         # hints go BEFORE the caller's latest words, so the model's last input is always the caller
         # local / fine-tuned students are served in the format they were trained on
-        student = getattr(self.llm, "members", [None])[0] is not None and self.llm.members[0].provider in ("ollama", "vllm")
+        student = getattr(self.llm, "members", [None])[0] is not None and self.llm.members[0].provider in ("ollama", "vllm", "mlx")
         msgs = call_state.build_messages(self.history, hints, student=student)
         self.tts_stream = await self.tts.new_stream(self.pb.voice_id, "hi")
         audio_task = asyncio.create_task(self._pump_audio(self.tts_stream, m, t_last_voice))

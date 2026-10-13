@@ -9,13 +9,17 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
 
+# PROFILE=offline -> everything on-device (Apple Silicon): MLX-Whisper STT, MLX LLM server, Kokoro TTS.
+OFFLINE = os.getenv("PROFILE", "") == "offline"
+LOCAL_LLM = os.getenv("LOCAL_LLM", "mlx:mlx-community/Qwen3-4B-Instruct-2507-4bit")
+
 
 @dataclass
 class Settings:
     # --- providers ---
-    stt_provider: str = os.getenv("STT_PROVIDER", "deepgram")      # deepgram | whisper_local
+    stt_provider: str = os.getenv("STT_PROVIDER", "whisper_local" if OFFLINE else "deepgram")      # deepgram | whisper_local
     # each ROLE is a fallback chain of provider:model (see app/providers/llm_openai.py)
-    tts_provider: str = os.getenv("TTS_PROVIDER", "cartesia")      # cartesia | local
+    tts_provider: str = os.getenv("TTS_PROVIDER", "local" if OFFLINE else "cartesia")      # cartesia | local
 
     deepgram_api_key: str = os.getenv("DEEPGRAM_API_KEY", "")
     deepgram_model: str = os.getenv("DEEPGRAM_MODEL", "nova-3")
@@ -23,17 +27,20 @@ class Settings:
 
     groq_api_key: str = os.getenv("GROQ_API_KEY", "")
     sarvam_api_key: str = os.getenv("SARVAM_API_KEY", "")
+    sarvam_rpm: float = float(os.getenv("SARVAM_RPM", "36"))     # account limit ~40 req/min; stay under it
     # Chosen by scripts/bench_llm.py (2026-10-13): Sarvam 105b-conversations had the best Hinglish (correct
     # gender agreement, natural confirmations) at 200-440 ms first token, vs Groq qwen 340-510 ms whose
     # free tier (8k tokens/min, 200k/day) we kept exhausting. Groq stays as a fallback with separate quota.
-    talker: str = os.getenv("TALKER", "sarvam:sarvam-105b-conversations,groq:openai/gpt-oss-20b")
-    state_llm: str = os.getenv("STATE_LLM", "groq:openai/gpt-oss-120b,sarvam:sarvam-105b")
-    judge_llm: str = os.getenv("JUDGE_LLM", "sarvam:sarvam-105b,groq:openai/gpt-oss-120b")
+    talker: str = os.getenv("TALKER", LOCAL_LLM if OFFLINE else "sarvam:sarvam-105b-conversations,groq:openai/gpt-oss-20b")
+    state_llm: str = os.getenv("STATE_LLM", LOCAL_LLM if OFFLINE else "groq:openai/gpt-oss-120b,sarvam:sarvam-105b")
+    judge_llm: str = os.getenv("JUDGE_LLM", LOCAL_LLM if OFFLINE else "sarvam:sarvam-105b,groq:openai/gpt-oss-120b")
     # batch jobs (gym, data generation): Sarvam first - it limits requests/min, not tokens/min
     gym_caller_llm: str = os.getenv("GYM_CALLER_LLM", "sarvam:sarvam-105b,groq:openai/gpt-oss-20b")
     gym_state_llm: str = os.getenv("GYM_STATE_LLM", "sarvam:sarvam-105b,groq:openai/gpt-oss-120b")
     ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")
     vllm_base_url: str = os.getenv("VLLM_BASE_URL", "http://localhost:8000/v1")
+    mlx_base_url: str = os.getenv("MLX_BASE_URL", "http://localhost:8081/v1")
+    whisper_local_model: str = os.getenv("WHISPER_LOCAL_MODEL", "mlx-community/whisper-large-v3-turbo")
 
     cartesia_api_key: str = os.getenv("CARTESIA_API_KEY", "")
     cartesia_model: str = os.getenv("CARTESIA_MODEL", "sonic-3")
