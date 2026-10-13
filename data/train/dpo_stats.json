@@ -1,0 +1,12 @@
+{
+  "prompts": 150,
+  "pairs": 79,
+  "rejected_because": {
+    "judge_ranked_last": 53,
+    "ignored_conflict": 1,
+    "ignored_missing_unit": 11,
+    "judge_failed_skipped": 87,
+    "too_many_questions": 7,
+    "too_long": 8
+  }
+}

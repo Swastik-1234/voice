@@ -63,6 +63,38 @@ def status(slug: str):
     run("kernels", "status", f"{user()}/{slug}")
 
 
+def output_urls(slug: str, pattern: str) -> list[tuple[str, str]]:
+    """(file_name, signed_url) for kernel outputs matching a regex."""
+    import re
+    from kaggle.api.kaggle_api_extended import KaggleApi
+    from kagglesdk.kernels.types.kernels_api_service import ApiListKernelSessionOutputRequest
+    api = KaggleApi()
+    api.authenticate()
+    with api.build_kaggle_client() as k:
+        req = ApiListKernelSessionOutputRequest()
+        req.user_name, req.kernel_slug = user(), slug
+        files = k.kernels.kernels_api_client.list_kernel_session_output(req).files
+    return [(f.file_name, f.url) for f in files if re.search(pattern, f.file_name)]
+
+
+def fetch_big(slug: str, dest: str, pattern: str):
+    """Large outputs: Kaggle's CLI drops multi-GB streams and cannot resume. curl resumes (-C -), aborts a
+    stalled transfer (<10 KB/s for 30 s) instead of hanging, and every retry gets a fresh signed URL."""
+    names = [n for n, _ in output_urls(slug, pattern)]
+    for name in names:
+        target = Path(dest) / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        for attempt in range(60):
+            url = dict(output_urls(slug, pattern))[name]
+            r = subprocess.run(["curl", "-sS", "-L", "-C", "-", "--speed-limit", "10000", "--speed-time", "30",
+                                "--connect-timeout", "15", "-o", str(target), url])
+            if r.returncode in (0, 33):        # 33 = range not satisfiable -> already complete
+                break
+            size = target.stat().st_size / 1e6 if target.exists() else 0
+            print(f"  resume {name} at {size:.0f} MB (attempt {attempt + 1}, curl exit {r.returncode})", flush=True)
+        print(f"{name}: {target.stat().st_size / 1e6:.1f} MB", flush=True)
+
+
 def fetch(slug: str, dest: str, pattern: str | None = None):
     """Download kernel outputs. pattern (regex) avoids pulling multi-GB merged weights when not needed."""
     Path(dest).mkdir(parents=True, exist_ok=True)
@@ -74,7 +106,7 @@ def fetch(slug: str, dest: str, pattern: str | None = None):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["upload", "push", "status", "fetch"])
+    ap.add_argument("cmd", choices=["upload", "push", "status", "fetch", "fetch-big"])
     ap.add_argument("a")
     ap.add_argument("b", nargs="?")
     ap.add_argument("--quick", action="store_true")
@@ -83,4 +115,5 @@ if __name__ == "__main__":
     ap.add_argument("--pattern", help="regex of output files to download")
     x = ap.parse_args()
     {"upload": lambda: upload(x.a, x.b), "push": lambda: push(x.a, x.b, x.quick, x.slug, x.kernel_sources),
-     "status": lambda: status(x.a), "fetch": lambda: fetch(x.a, x.b, x.pattern)}[x.cmd]()
+     "status": lambda: status(x.a), "fetch": lambda: fetch(x.a, x.b, x.pattern),
+     "fetch-big": lambda: fetch_big(x.a, x.b, x.pattern)}[x.cmd]()

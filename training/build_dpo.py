@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 from collections import Counter
 from pathlib import Path
@@ -33,22 +34,28 @@ def hints_of(prompt: list[dict]) -> str:
     return last.split("[CALLER]:")[0] if last.startswith(HINT_PREFIX) else ""
 
 
-async def rank(judge, prompt, outs) -> list[int]:
+async def rank(judge, prompt, outs) -> list[int] | None:
+    """Comparative ranking by the judge. Returns None if the judge failed: a failed ranking must never be
+    treated as a real preference (that would create random chosen/rejected pairs)."""
     convo = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in prompt[1:][-8:])
     cands = "\n".join(f"[{i}] {o}" for i, o in enumerate(outs))
     msgs = [{"role": "system", "content": RANK_PROMPT.format(k=len(outs))},
             {"role": "user", "content": f"CONVERSATION:\n{convo}\n\nCANDIDATES:\n{cands}"}]
     try:
         r = await judge.complete_json(msgs, max_tokens=2000, reasoning="low")
-        order = [int(i) for i in r.get("ranking", []) if 0 <= int(i) < len(outs)]
+        order = [int(i) for i in r.get("ranking", []) if str(i).lstrip("-").isdigit() and 0 <= int(i) < len(outs)]
+        if len(set(order)) < 2:
+            return None
         return order + [i for i in range(len(outs)) if i not in order]
     except Exception:
-        return list(range(len(outs)))
+        return None
 
 
 async def main(src: Path, out: Path, concurrency: int):
     rows = [json.loads(l) for l in open(src)]
     judge = chain(settings.judge_llm, max_retries=4)
+    cache_path = out / "dpo_rank_cache.json"
+    cache = json.loads(cache_path.read_text()) if cache_path.exists() else {}
     sem = asyncio.Semaphore(concurrency)
     pairs, why = [], Counter()
 
@@ -58,8 +65,18 @@ async def main(src: Path, out: Path, concurrency: int):
             return
         h = hints_of(prompt)
         viol = [check_turn(o, h, turn_index=1) for o in outs]
-        async with sem:
-            order = await rank(judge, prompt, outs)
+        key = hashlib.sha1(json.dumps([prompt[-1]["content"], outs], ensure_ascii=False).encode()).hexdigest()
+        order = cache.get(key)
+        if order is None:
+            async with sem:
+                order = await rank(judge, prompt, outs)
+            if order is not None:
+                cache[key] = order
+        if order is None:
+            why["judge_failed_skipped"] += 1
+            order = list(range(len(outs)))
+            if not any(viol):           # without a ranking only rule violations can define a preference
+                return
         clean = [i for i in order if not viol[i]]
         dirty = [i for i in order if viol[i]]
         if clean:
@@ -71,7 +88,7 @@ async def main(src: Path, out: Path, concurrency: int):
         if dirty:
             rej = dirty[-1]
             why.update(viol[rej])
-        elif len(clean) >= 2 and order.index(clean[-1]) >= len(outs) - 1:
+        elif len(clean) >= 2 and key in cache and order.index(clean[-1]) >= len(outs) - 1:
             rej = clean[-1]
             why["judge_ranked_last"] += 1
         else:
@@ -80,8 +97,9 @@ async def main(src: Path, out: Path, concurrency: int):
             return
         pairs.append({"prompt": prompt, "chosen": chosen, "rejected": outs[rej]})
 
-    await asyncio.gather(*[one(r) for r in rows])
     out.mkdir(parents=True, exist_ok=True)
+    await asyncio.gather(*[one(r) for r in rows])
+    cache_path.write_text(json.dumps(cache))
     with open(out / "dpo_pairs.jsonl", "w") as f:
         for p in pairs:
             f.write(json.dumps(p, ensure_ascii=False) + "\n")
