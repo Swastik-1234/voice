@@ -41,7 +41,8 @@ def compute(record: dict) -> dict:
         if nxt and nxt[0] - a_end < 10:
             gaps.append(nxt[0] - a_end)
 
-    lat = [m["voice_to_voice_ms"] for m in record.get("metrics", []) if m.get("voice_to_voice_ms")]
+    lat = [m["voice_to_voice_ms"] for m in record.get("metrics", [])
+           if m.get("voice_to_voice_ms") and not m.get("overlap")]
     lat.sort()
     pct = lambda p: lat[min(len(lat) - 1, int(p * len(lat)))] if lat else None
 

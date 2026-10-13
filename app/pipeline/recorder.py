@@ -15,12 +15,12 @@ SR = 16000
 
 class Recorder:
     def __init__(self):
-        self.user: list[bytes] = []
-        self.user_offset = 0.0     # call-time (s) of the first mic sample
+        self.user_chunks: list[tuple[float, np.ndarray]] = []    # (start_seconds, 16 kHz int16)
         self.agent_chunks: list[tuple[float, np.ndarray]] = []   # (start_seconds, 16 kHz int16)
 
-    def add_user(self, pcm16: bytes):
-        self.user.append(pcm16)
+    def add_user(self, arrived_s: float, pcm16: bytes):
+        x = np.frombuffer(pcm16, np.int16)
+        self.user_chunks.append((max(0.0, arrived_s - len(x) / SR), x))
 
     def add_agent(self, start_s: float, pcm16: bytes, src_rate: int):
         x = np.frombuffer(pcm16, np.int16).astype(np.float32)
@@ -31,15 +31,12 @@ class Recorder:
         self.agent_chunks.append((start_s, y))
 
     def save(self, path: Path) -> Path:
-        u = np.concatenate([np.zeros(int(self.user_offset * SR), np.int16),
-                            np.frombuffer(b"".join(self.user), np.int16)])
-        end = max([len(u)] + [int(s * SR) + len(a) for s, a in self.agent_chunks])
-        left = np.zeros(end, np.int16)
-        left[: len(u)] = u
-        right = np.zeros(end, np.int16)
-        for s, a in self.agent_chunks:
-            i = int(s * SR)
-            right[i:i + len(a)] = a[: max(0, end - i)]
+        end = max([1] + [int(s * SR) + len(a) for s, a in self.user_chunks + self.agent_chunks])
+        left, right = np.zeros(end, np.int16), np.zeros(end, np.int16)
+        for track, chunks in ((left, self.user_chunks), (right, self.agent_chunks)):
+            for s, a in chunks:
+                i = int(s * SR)
+                track[i:i + len(a)] = a[: max(0, end - i)]
         with wave.open(str(path), "wb") as w:
             w.setnchannels(2)
             w.setsampwidth(2)

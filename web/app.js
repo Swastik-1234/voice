@@ -136,7 +136,7 @@ function renderSlots(s) {
   $("slots").textContent = JSON.stringify(s, null, 2);
 }
 function addLatency(m) {
-  latencies.push(m.voice_to_voice_ms);
+  if (!m.overlap) latencies.push(m.voice_to_voice_ms);
   const max = Math.max(1500, m.voice_to_voice_ms);
   const rows = [["endpoint", m.endpoint_ms], ["llm ttft", m.llm_ttft_ms], ["tts ttfb", m.tts_ttfb_ms], ["voice→voice", m.voice_to_voice_ms]];
   $("latency").innerHTML = `<div class="muted">turn ${m.turn}</div>` + rows.map(([k, v]) =>

@@ -22,7 +22,9 @@ VOICE_RULES = """VOICE RULES (this is a phone call, not chat):
 - Write Hindi words in Roman script (e.g. "aapko kitni quantity chahiye?"). No emojis, no markdown, no lists.
 - Max 2 short sentences (~30 words) per turn. Ask ONE question at a time.
 - Numbers: write as digits with unit ("500 kg", "2 tonne", "35,000 rupees").
-- Never invent facts, prices, suppliers or promises that are not in your knowledge."""
+- Never invent facts, prices, suppliers or promises that are not in your knowledge.
+- Output ONLY the words you say aloud. Never narrate, summarise or describe the conversation
+  (no "The user said...", no notes, no English commentary). CALL STATE messages are private hints."""
 
 
 @dataclass

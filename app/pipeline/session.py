@@ -32,9 +32,13 @@ log = logging.getLogger("session")
 
 FRAME_MS = 32
 TAG_RE = re.compile(r"\[\[([A-Z_]+)\]\]")
+MARKDOWN = re.compile(r"[*_#`]+")          # never let TTS read "asterisk asterisk"
+# guard against the model narrating instead of speaking ("The user confirmed...", "Note: ...")
+NARRATION = re.compile(r"^\s*(the (user|caller|buyer|customer)\b|user:|assistant:|note:|\(|summary:)", re.I)
 PHRASE_END = re.compile(r"([.!?।]+[\"')]?\s)|(,\s)")
 BACKCHANNEL = {"haan", "haa", "ha", "ji", "hmm", "hm", "ok", "okay", "achha", "accha", "theek", "hai", "han",
-               "हाँ", "हां", "जी", "हम्म", "ओके", "अच्छा", "ठीक", "है", "yes", "yeah", "right"}
+               "हाँ", "हां", "जी", "हम्म", "ओके", "अच्छा", "ठीक", "है", "yes", "yeah", "right",
+               "boliye", "bolo", "bataiye", "बोलिए", "बोलो", "बताइए"}
 
 
 @dataclass
@@ -45,6 +49,7 @@ class TurnMetrics:
     tts_ttfb_ms: float = 0          # first text sent to TTS -> first audio byte
     voice_to_voice_ms: float = 0    # caller stops speaking -> agent audio starts (what humans feel)
     interrupted: bool = False
+    overlap: bool = False           # caller spoke during the agent's turn; excluded from latency stats
 
 
 @dataclass
@@ -60,9 +65,11 @@ class TranscriptEntry:
 
 class CallSession:
     def __init__(self, pb: Playbook, stt_factory: Callable[..., STTStream], tts: TTS, llm: LLM,
-                 send_json: Callable[[dict], Awaitable[None]], send_audio: Callable[[bytes], Awaitable[None]]):
+                 send_json: Callable[[dict], Awaitable[None]], send_audio: Callable[[bytes], Awaitable[None]],
+                 state_llm: LLM | None = None):
         self.id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         self.pb, self.tts, self.llm = pb, tts, llm
+        self.state_llm = state_llm or llm      # background tracker may use a different (cloud) model
         self.send_json, self.send_audio_out = send_json, send_audio
         self.stt = stt_factory(self._on_transcript, keyterms=keyterms())
         self.vad = SileroVAD()
@@ -84,14 +91,13 @@ class CallSession:
         self.interim = ""
         self.turn_start: float | None = None
         self.low_conf_streak = 0
+        self.turn_held = False      # caller speech arrived while the agent was speaking
 
         # voice activity
         self.in_speech = False
         self.speech_run_ms = 0
         self.silence_run_ms = 0
         self.last_voice = 0.0
-        self.mic_seconds = 0.0
-        self.mic_offset: float | None = None      # call-time when the first mic frame arrived
 
         # current reply
         self.reply_task: asyncio.Task | None = None
@@ -148,14 +154,15 @@ class CallSession:
     async def on_audio(self, pcm16: bytes):
         if self.ended:
             return
-        if self.mic_offset is None:
-            self.mic_offset = self.now()
-            self.rec.user_offset = self.mic_offset
-        self.rec.add_user(pcm16)
+        # Everything is timestamped on ONE wall clock (call time). Each 32 ms VAD frame is stamped by when it
+        # arrived, back-dated by the frames that came after it in the same chunk. Counting samples instead
+        # drifts whenever the sender is slightly slower/faster than real time.
+        now = self.now()
+        self.rec.add_user(now, pcm16)
         await self.stt.send_audio(pcm16)
-        for p in self.vad.process(pcm16):
-            self.mic_seconds += FRAME_MS / 1000
-            t = self.mic_now()
+        probs = self.vad.process(pcm16)
+        for k, p in enumerate(probs):
+            t = now - (len(probs) - 1 - k) * FRAME_MS / 1000
             if p >= settings.vad_threshold:
                 self.speech_run_ms += FRAME_MS
                 self.silence_run_ms = 0
@@ -219,7 +226,7 @@ class CallSession:
         text = self._turn_text()
         if not text:
             return
-        silence_ms = (self.mic_now() - self.last_voice) * 1000
+        silence_ms = (self.now() - self.last_voice) * 1000
         if silence_ms < silence_budget_ms(text):
             return
         if self.interim:  # ask STT to flush the in-progress segment, wait briefly for it
@@ -248,7 +255,8 @@ class CallSession:
         await self.send_json({"type": "user_final", "text": text, "confidence": round(conf, 2)})
         self._clear_turn()
 
-        m = TurnMetrics(turn=len(self.metrics) + 1, endpoint_ms=round(endpoint_ms))
+        m = TurnMetrics(turn=len(self.metrics) + 1, endpoint_ms=round(endpoint_ms), overlap=self.turn_held)
+        self.turn_held = False
         self.metrics.append(m)
         hints = call_state.hints_for_turn(self.pb, text, conf, self.low_conf_streak)
         self._spawn_state_update()
@@ -257,7 +265,7 @@ class CallSession:
 
     def _spawn_state_update(self):
         async def run():
-            out = await call_state.update(self.llm, self.pb, self.history)
+            out = await call_state.update(self.state_llm, self.pb, self.history)
             if out:
                 await self.send_json({"type": "slots", "slots": self.pb.slots,
                                       "confidence": out.get("understanding_confidence"),
@@ -269,7 +277,8 @@ class CallSession:
     # ------------------------------------------------------------------ reply generation
     async def _reply(self, hints: str, m: TurnMetrics, t_last_voice: float):
         t_commit = time.monotonic()
-        msgs = self.history + [{"role": "system", "content": hints}]
+        # hints go BEFORE the caller's latest words, so the model's last input is always the caller
+        msgs = self.history[:-1] + [{"role": "system", "content": hints}] + self.history[-1:]
         self.tts_stream = await self.tts.new_stream(self.pb.voice_id, "hi")
         audio_task = asyncio.create_task(self._pump_audio(self.tts_stream, m, t_last_voice))
         full, buf, first_tok, first_push = "", "", None, None
@@ -289,11 +298,16 @@ class CallSession:
                     if not mt or (mt.group(2) and mt.end() < 25):   # don't split on very early commas
                         break
                     phrase, buf = buf[: mt.end()], buf[mt.end():]
+                    if NARRATION.match(phrase):
+                        await self._event("narration_dropped", detail=phrase.strip()[:80])
+                        continue
                     if first_push is None:
                         first_push = time.monotonic()
                         self.tts_stream.first_push = first_push
-                    await self.tts_stream.push_text(phrase)
-            buf = TAG_RE.sub("", buf).strip()
+                    await self.tts_stream.push_text(MARKDOWN.sub("", phrase))
+            buf = MARKDOWN.sub("", TAG_RE.sub("", buf)).strip()
+            if NARRATION.match(buf):
+                buf = ""
             if buf:
                 if first_push is None:
                     self.tts_stream.first_push = time.monotonic()
@@ -309,7 +323,7 @@ class CallSession:
             await self._event("error", detail=str(e)[:200])
             return
         self.pending_tags = TAG_RE.findall(full)
-        spoken = TAG_RE.sub("", full).strip()
+        spoken = MARKDOWN.sub("", TAG_RE.sub("", full)).strip()
         self.history.append({"role": "assistant", "content": spoken})
         self.transcript.append(TranscriptEntry("assistant", spoken, self.play_start or self.now(), self.play_end))
         await self.send_json({"type": "agent_text", "text": spoken, "interrupted": False})
@@ -346,15 +360,12 @@ class CallSession:
             self.agent_segments[-1][1] = self.play_end
             await self.send_audio_out(chunk)
 
-    def mic_now(self) -> float:
-        """Call-time of the newest mic audio processed (user events live on this clock)."""
-        return (self.mic_offset or 0.0) + self.mic_seconds
-
     async def _on_reply_played(self):
         # a 1-2 word "haan/hmm" said while the agent spoke is a backchannel, not a new turn
         words = self._turn_text().lower().replace(".", " ").replace(",", " ").split()
         if words and len(words) <= 2 and all(w in BACKCHANNEL for w in words):
             self._clear_turn()
+        self.turn_held = bool(self._turn_text())
         await self._set_state("listening")
         tags, self.pending_tags = self.pending_tags, []
         for tag in tags:

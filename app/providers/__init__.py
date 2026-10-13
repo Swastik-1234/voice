@@ -33,5 +33,5 @@ def make_judge_llm():
     """The judge/state-tracker always uses the strong cloud model when available (it's offline from the voice path)."""
     from app.providers.llm_openai import OpenAICompatLLM
     if settings.groq_api_key:
-        return OpenAICompatLLM("groq", settings.llm_model)
+        return OpenAICompatLLM("groq", settings.judge_model)
     return OpenAICompatLLM()

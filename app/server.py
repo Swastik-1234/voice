@@ -82,7 +82,7 @@ async def ws_call(ws: WebSocket):
                 pass
 
     tts = make_tts()
-    session = CallSession(pb, make_stt_factory(), tts, make_llm(), send_json, send_audio)
+    session = CallSession(pb, make_stt_factory(), tts, make_llm(), send_json, send_audio, state_llm=make_judge_llm())
     await session.start()
     log.info("call %s started: %s", session.id, pb.title)
     try:

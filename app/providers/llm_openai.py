@@ -21,24 +21,46 @@ def make_client(provider: str) -> AsyncOpenAI:
     raise ValueError(f"unknown llm provider {provider}")
 
 
+def extra_for(model: str) -> dict:
+    """Reasoning models must not 'think out loud' in the voice path."""
+    if "gpt-oss" in model:
+        return {"reasoning_effort": "low", "include_reasoning": False}
+    if "qwen3" in model:
+        return {"reasoning_effort": "none"}
+    return {}
+
+
 class OpenAICompatLLM(LLM):
     def __init__(self, provider: str | None = None, model: str | None = None):
-        self.client = make_client(provider or settings.llm_provider)
+        self.provider = provider or settings.llm_provider
+        self.client = make_client(self.provider)
         self.model = model or settings.llm_model
 
     async def stream(self, messages, temperature: float = 0.6, max_tokens: int = 220, model: str | None = None):
+        model = model or self.model
         resp = await self.client.chat.completions.create(
-            model=model or self.model, messages=messages, stream=True,
-            temperature=temperature, max_tokens=max_tokens)
+            model=model, messages=messages, stream=True, temperature=temperature, max_tokens=max_tokens,
+            extra_body=extra_for(model) if self.provider == "groq" else None)
         async for chunk in resp:
             if chunk.choices and chunk.choices[0].delta.content:
                 yield chunk.choices[0].delta.content
 
     async def complete_json(self, messages, model: str | None = None, temperature: float = 0.0,
-                            max_tokens: int = 600) -> dict:
-        resp = await self.client.chat.completions.create(
-            model=model or self.model, messages=messages, temperature=temperature,
-            max_tokens=max_tokens, response_format={"type": "json_object"})
+                            max_tokens: int = 1500, reasoning: str = "low") -> dict:
+        """JSON output. Reasoning tokens count against max_tokens, so budget generously; on a
+        validation failure retry once without strict JSON mode and parse leniently."""
+        model = model or self.model
+        extra = extra_for(model) if self.provider == "groq" else {}
+        if "gpt-oss" in model:
+            extra = {"reasoning_effort": reasoning, "include_reasoning": False}
+        try:
+            resp = await self.client.chat.completions.create(
+                model=model, messages=messages, temperature=temperature, max_tokens=max_tokens,
+                response_format={"type": "json_object"}, extra_body=extra or None)
+        except Exception:
+            resp = await self.client.chat.completions.create(
+                model=model, messages=messages + [{"role": "user", "content": "Reply with ONLY the JSON object."}],
+                temperature=temperature, max_tokens=max_tokens, extra_body=extra or None)
         return parse_json(resp.choices[0].message.content or "{}")
 
 

@@ -80,7 +80,7 @@ Return JSON:
   "missed_opportunities": ["..."], "summary": "2 sentences"}}"""},
         {"role": "user", "content": f"Final structured state: {json.dumps(rec['slots'], ensure_ascii=False)}\n\nTRANSCRIPT:\n{_fmt_transcript(rec)}"},
     ]
-    return await llm.complete_json(msgs, model=model, max_tokens=1800)
+    return await llm.complete_json(msgs, model=model, max_tokens=4000, reasoning="medium")
 
 
 async def build(llm: LLM, rec: dict, model: str | None = None) -> dict:

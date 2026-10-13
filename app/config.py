@@ -22,8 +22,11 @@ class Settings:
     deepgram_language: str = os.getenv("DEEPGRAM_LANGUAGE", "multi")  # Hindi-English code-switching
 
     groq_api_key: str = os.getenv("GROQ_API_KEY", "")
-    llm_model: str = os.getenv("LLM_MODEL", "llama-3.3-70b-versatile")
-    llm_fast_model: str = os.getenv("LLM_FAST_MODEL", "llama-3.1-8b-instant")  # for state extraction
+    # chosen by scripts/bench_llm.py: qwen3.8-27b had the lowest time-to-first-token (~400 ms) and the
+    # cleanest short Hinglish; gpt-oss is slower and emits markdown, but reasons better -> judge.
+    llm_model: str = os.getenv("LLM_MODEL", "qwen/qwen3.8-27b")
+    llm_fast_model: str = os.getenv("LLM_FAST_MODEL", "openai/gpt-oss-20b")     # background state extraction
+    judge_model: str = os.getenv("JUDGE_MODEL", "openai/gpt-oss-120b")          # scorecards, audits, data labels
     ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")
 
     cartesia_api_key: str = os.getenv("CARTESIA_API_KEY", "")
