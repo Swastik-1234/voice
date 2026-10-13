@@ -71,7 +71,7 @@ class Room:
         out = np.zeros(512, np.float32) if x is None else np.pad(x.astype(np.float32), (0, 512 - len(x)))
         if self.noisy:
             out += self.rng.normal(0, 300, 512)                      # fan / street hum
-            if self.cur is None and self.rng.random() < 0.01:          # someone starts talking nearby
+            if self.cur is None and self.rng.random() < 0.003:          # someone starts talking nearby
                 self.cur, self.pos = self.bg[self.i % len(self.bg)] * 0.2, 0   # ~-14 dB: across the room
                 self.i += 1
             if self.cur is not None:
@@ -104,7 +104,8 @@ async def main(mode: str, scenario: str | None, barge: bool, url: str, noisy: bo
                 if t == "state":
                     state["s"] = e["state"]
                 elif t == "agent_text":
-                    state["agent_turns"] += 1
+                    if not e["interrupted"]:
+                        state["agent_turns"] += 1
                     print(f"  AI{' (interrupted)' if e['interrupted'] else ''}: {e['text']}")
                 elif t == "user_final":
                     print(f"CALLER (asr {e['confidence']}): {e['text']}")
@@ -128,6 +129,8 @@ async def main(mode: str, scenario: str | None, barge: bool, url: str, noisy: bo
                 await asyncio.sleep(0.032)
 
         async def wait_listening(min_turns: int, timeout=25):
+            # wait until the agent has finished a reply to what we just said (or opening), then a beat
+            min_turns = max(min_turns, state.get("agent_turns_before", 0) + 1)
             t0 = time.time()
             while not (state["s"] == "listening" and state["agent_turns"] >= min_turns) and time.time() - t0 < timeout:
                 await ws.send(room.frame())
@@ -137,6 +140,7 @@ async def main(mode: str, scenario: str | None, barge: bool, url: str, noisy: bo
                 await asyncio.sleep(0.032)
 
         for i, x in enumerate(audio):
+            spoken_at = state["agent_turns"]
             if barge and i == 2:
                 # start talking ~1 s into the agent's reply -> must interrupt it
                 while state["s"] != "speaking":
@@ -146,8 +150,9 @@ async def main(mode: str, scenario: str | None, barge: bool, url: str, noisy: bo
                     await ws.send(room.frame())
                     await asyncio.sleep(0.032)
             else:
-                await wait_listening(i + 1)
+                await wait_listening(max(1, spoken_at))
             await stream(x)
+            state["agent_turns_before"] = state["agent_turns"]
         await wait_listening(len(audio) + 1)
         await ws.send(json.dumps({"type": "end"}))
         try:

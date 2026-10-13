@@ -108,9 +108,13 @@ class CallSession:
         # near-field gating: loudness of every 32 ms of mic audio, on the same clock as STT word timestamps
         self.frame_rms: list[float] = []
         self._rms_buf = np.zeros(0, np.float32)
-        # running estimate of the caller's loudness; starts at a typical AGC-normalised close-mic level (~-20 dBFS)
-        self.user_level: float | None = 3000.0
+        # caller's own loudness = median energy of words they spoke during THEIR turns (robust, unbiased:
+        # learned from all confident words, not only from words that already passed the gate)
+        self.level_samples: list[float] = []
         self.dropped_bg_words = 0
+        self.prev_committed_until = 0.0
+        self.committed_until = 0.0   # STT-clock time (s) of the last word already committed to a turn
+        self.pending_word_end = 0.0  # end time of the newest word in the current (uncommitted) turn
 
         # voice activity
         self.in_speech = False
@@ -219,7 +223,8 @@ class CallSession:
             return
         if self.speech_run_ms < settings.bargein_min_speech_ms and not self.in_speech:
             return
-        if len(self._real_words()) < 2:
+        need = 2 if self.user_level else 3        # uncalibrated: can't tell caller from background yet
+        if len(self._real_words()) < need:
             return
         if self.state == "speaking":
             await self._interrupt("barge_in")
@@ -229,6 +234,12 @@ class CallSession:
             await self._interrupt("premature_endpoint")
 
     # ------------------------------------------------------------------ transcripts in
+    @property
+    def user_level(self) -> float | None:
+        # 75th percentile: the caller's own (near, loud) words dominate the top; stray background words
+        # caught during the caller's turn sit at the bottom and must not drag the estimate down
+        return float(np.percentile(self.level_samples, 75)) if len(self.level_samples) >= 5 else None
+
     def _word_energy(self, w: dict) -> float | None:
         a, b = int(w["start"] * 1000 / FRAME_MS), int(w["end"] * 1000 / FRAME_MS) + 1
         seg = self.frame_rms[a:b]
@@ -243,13 +254,20 @@ class CallSession:
         for w in ev.words:
             if w.get("confidence", 1) < MIN_WORD_CONF:
                 continue
+            if w["end"] <= self.committed_until + 0.02:   # already used in a committed turn (interim->final)
+                continue
+            self.pending_word_end = max(self.pending_word_end, w["end"])
             e = self._word_energy(w)
-            if e is not None and self.user_level and e < NEAR_FIELD_RATIO * self.user_level:
+            # Gate only while the AGENT holds the floor: that's when background chatter causes harm
+            # (false barge-ins). During the caller's own turn every confident word is accepted.
+            gating = self.state in ("speaking", "thinking")
+            level = self.user_level
+            if gating and e is not None and level and e < NEAR_FIELD_RATIO * level:
                 if ev.is_final:
                     self.dropped_bg_words += 1
                 continue
-            if e is not None and ev.is_final:      # learn the caller's level from accepted words
-                self.user_level = e if self.user_level is None else 0.9 * self.user_level + 0.1 * e
+            if e is not None and ev.is_final and not gating:
+                self.level_samples = (self.level_samples + [e])[-40:]
             kept.append(w.get("punctuated_word", w["word"]))
         return " ".join(kept).strip()
 
@@ -321,6 +339,8 @@ class CallSession:
         if not text:
             self._clear_turn()
             return
+        self.prev_committed_until = self.committed_until
+        self.committed_until = max(self.committed_until, self.pending_word_end)
         conf = sum(self.final_confs) / len(self.final_confs) if self.final_confs else 1.0
         self.low_conf_streak = self.low_conf_streak + 1 if conf < call_state.LOW_ASR_CONF else 0
         entry = TranscriptEntry("user", text, self.turn_start or self.last_voice, self.last_voice, round(conf, 3),
@@ -329,7 +349,6 @@ class CallSession:
         self.history.append({"role": "user", "content": text})
         await self.send_json({"type": "user_final", "text": text, "confidence": round(conf, 2)})
         self._clear_turn()
-        self.undo_used = False
 
         m = TurnMetrics(turn=len(self.metrics) + 1, endpoint_ms=round(endpoint_ms), overlap=self.turn_held)
         self.turn_held = False
@@ -476,6 +495,7 @@ class CallSession:
 
     async def _on_reply_played(self):
         # a 1-2 word "haan/hmm" said while the agent spoke is a backchannel, not a new turn
+        self.undo_used = False
         if self._turn_text() and not self._real_words():
             self._clear_turn()                      # only "haan/hmm" or an echo of our own voice
         self.agent_text_now = ""
@@ -509,6 +529,7 @@ class CallSession:
         elif was == "thinking":
             # restore the prematurely-committed user text so the continuation is appended to it
             if self.history and self.history[-1]["role"] == "user":
+                self.committed_until = self.prev_committed_until
                 prev = self.history.pop()["content"]
                 self.transcript.pop()
                 self.finals.insert(0, prev)

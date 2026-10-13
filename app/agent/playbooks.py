@@ -20,7 +20,7 @@ OLDER_MALE_VOICE = "4877b818-c7fe-4c89-b1cf-eadf8e23da72"  # Cartesia "Rohan"
 VOICE_RULES = """VOICE RULES (this is a phone call, not chat):
 - Speak natural Hinglish the way Indian business callers do; mirror the caller's language mix.
 - Write Hindi words in Roman script (e.g. "aapko kitni quantity chahiye?"). No emojis, no markdown, no lists.
-- Max 2 short sentences (~30 words) per turn. Ask ONE question at a time.
+- Keep every turn SHORT: one brief acknowledgement + ONE question, max ~20 words. Phone callers hate monologues.
 - Numbers: write as digits with unit ("500 kg", "2 tonne", "35,000 rupees").
 - Never invent facts, prices, suppliers or promises that are not in your knowledge.
 - Output ONLY the words you say aloud. Never narrate, summarise or describe the conversation

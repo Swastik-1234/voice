@@ -41,8 +41,8 @@ class Settings:
 
     # --- turn-taking (milliseconds) ---
     vad_threshold: float = 0.5
-    endpoint_silence_ms: int = 550        # silence after a complete-sounding phrase
-    endpoint_silence_incomplete_ms: int = 1300  # silence after "aur...", "toh...", "500..." etc.
+    endpoint_silence_ms: int = 400        # silence after a complete-sounding phrase
+    endpoint_silence_incomplete_ms: int = 1100  # silence after "aur...", "toh...", "500..." etc.
     bargein_min_speech_ms: int = 350      # user must talk this long to interrupt the agent
 
     calls_dir: Path = field(default_factory=lambda: ROOT / "data" / "calls")
