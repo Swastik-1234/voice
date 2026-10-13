@@ -80,7 +80,7 @@ timeouts. `PROFILE=offline` runs everything on-device.
 5. Everything is orchestrated from the laptop: [training/kaggle_jobs.py](training/kaggle_jobs.py) uploads data,
    launches GPU jobs, polls them and downloads outputs.
 
-Results: _filled in as runs complete_ (see [docs/RESULTS.md](docs/RESULTS.md)).
+Results, including a failed SFT run and how it was caught: [docs/RESULTS.md](docs/RESULTS.md).
 
 ## Run it
 

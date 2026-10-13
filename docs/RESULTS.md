@@ -1,0 +1,72 @@
+# Results log (measured, including the failures)
+
+All gym numbers use the same 30 held-out scenarios (seed 101), so before/after comparisons are paired.
+Training data comes from different seeds (202, 303, 404), so the evaluation scenarios are never trained on.
+
+## 1. Talker model choice ([scripts/bench_llm.py](../scripts/bench_llm.py))
+| Model | First token | Hinglish quality |
+|---|---|---|
+| Sarvam 105b-conversations | 205-440 ms | Best: correct gender agreement ("confirm kar **leti** hoon"), natural confirmations |
+| Groq qwen3.8-27b | 340-510 ms | Good, concise. Free tier: 8k tokens/min, 200k/day; went silent mid-call |
+| Groq gpt-oss-20b | 350-600 ms | Form-like ("(piece, litre, etc.)"), markdown |
+
+## 2. Agent quality in the gym ([gym/](../gym))
+| Same 30 scenarios | Groq qwen | Sarvam | Sarvam + conflict lock |
+|---|---|---|---|
+| Full qualification | 31.6% | 80.0% | **83.3%** |
+| Quantity accuracy | 47.4% | 86.7% | **93.3%** |
+| Calls with Hindi number words, qualified | – | 60% | **80%** |
+| Calls where the buyer corrected the agent, qualified | – | 60% | **90%** |
+| Judge mean | 73.1 | 83.7 | **90.4** |
+
+*The conflict lock* came from a failure the gym surfaced: the buyer confirmed 150, a later utterance was
+misheard as 450, and the agent silently accepted it. Now a confirmed entity can only change through an
+explicit question.
+
+## 3. Speech recognition on Hinglish B2B quantities
+**Deepgram nova-3 configuration study** ([training/asr/eval_deepgram.py](../training/asr/eval_deepgram.py), 150 held-out clips, 8 Cartesia voices):
+
+| Config | Quantity | Product | City | "Pipe" hallucinations |
+|---|---|---|---|---|
+| smart_format + all keyterms (original live config) | 51.5% | 85.5% | 97.1% | 27 |
+| smart_format, no keyterms | 66.2% | 71.1% | 94.2% | 0 |
+| **numerals + safe keyterms (now live)** | **70.6%** | **85.5%** | **97.1%** | **0** |
+
+Boosting "PVC Pipe" made the recogniser hear "पीस" (piece) as "Pipe". Removing generic words from the boost
+list fixed it without losing product recall.
+
+**Whisper large-v3-turbo + LoRA** (2,000 synthetic clips, Kokoro + MMS voices, telephone/noise/speed augmentation):
+
+| Test set | Base quantity | Fine-tuned quantity | Base CER | Fine-tuned CER |
+|---|---|---|---|---|
+| 150 template sentences, unseen Cartesia voices | 38.2% | 100% | 0.457 | 0.000 |
+| Real human voice, free-form sentences | _pending recordings_ | | | |
+
+⚠️ **Caveat, stated plainly:** 46 of the 150 test sentences also appeared in training (spoken by other voices),
+and all sentences come from the same 9 templates. The fine-tuned model is exact even on the 104 unseen
+sentences, so it learned the *pattern* (Hindi number words → digits, product names in Latin script), not
+just the strings. But this test is in-distribution and does not prove robustness on real calls. The
+real-voice test ([web/record.html](../web/record.html), free-form lines taken from gym dialogues) is the
+number that counts.
+
+## 4. SFT: a failed run, how it was caught, and the fix
+**v1:** train loss 0.55, eval loss 1.28. The rule checker first reported 89% clean replies, **but 80% of
+samples began with leaked special tokens** (`</tool_call>`).
+* *Why the metric missed it:* no rule for leaked special tokens. **Added** `special_token_leak`, which
+  rescored v1 to **0% clean**.
+* *Root cause:* Unsloth auto-enabled padding-free training, which misaligned the "train on responses only"
+  mask. A second mismatch: Qwen3's chat template inserts an empty `<think></think>` block during
+  training that the Instruct model never sees at inference.
+* *Fix:* padding-free and packing off, template rendering stripped of the think block, and a
+  **pre-training assertion that decodes the trained-on tokens** and aborts if they aren't exactly the
+  agent's replies. After 10 steps of the fixed run: no leaked tokens, 5/8 clean vs 2/8 for the base model.
+
+**v2 (full run):** _in progress_
+
+## 5. On-device latency (Apple M4, 16 GB)
+| Component | Measured |
+|---|---|
+| Qwen3-4B (MLX 4-bit), first token, cold prompt | 2.5 s |
+| ... with KV prefix cache across turns (~85% of tokens reused) | **0.7 s** |
+| Kokoro-82M Hindi TTS, real-time factor | 0.24 |
+| Whisper-turbo (MLX), per utterance | ~1.0 s |
