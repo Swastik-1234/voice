@@ -41,6 +41,7 @@ class Job:
         self.body, self.emit, self.done = body, emit, done
         self.voice = bool(body.get("stream"))
         self.gen = None
+        self.cancelled = False         # set when the HTTP client has gone away (timeout / disconnect)
 
 
 def _prompt(body: dict) -> str:
@@ -95,6 +96,12 @@ def scheduler(model_path: str, adapter: str | None, ready: threading.Event):
                 active.append(JOBS.get(block=not active))
         except queue.Empty:
             pass
+        for j in [j for j in active if j.cancelled]:            # abandoned by the client: stop generating now
+            active.remove(j)
+            if j.gen is not None:
+                j.gen.close()
+        if not active:
+            continue
         job = next((j for j in active if j.voice), active[0])   # voice turns first, then background
         try:
             if job.gen is None:
@@ -125,28 +132,35 @@ async def chat(req: Request):
     cid, model = "chatcmpl-" + uuid.uuid4().hex[:12], body.get("model", STATE["name"])
     loop = asyncio.get_running_loop()
     q: asyncio.Queue = asyncio.Queue()
-    JOBS.put(Job(body, emit=lambda piece: loop.call_soon_threadsafe(q.put_nowait, ("piece", piece)),
-                 done=lambda err: loop.call_soon_threadsafe(q.put_nowait, ("done", err))))
+    job = Job(body, emit=lambda piece: loop.call_soon_threadsafe(q.put_nowait, ("piece", piece)),
+              done=lambda err: loop.call_soon_threadsafe(q.put_nowait, ("done", err)))
+    JOBS.put(job)
     if body.get("stream"):
         async def events():
-            while True:
-                kind, val = await q.get()
-                if kind == "piece":
-                    yield _chunk(cid, model, val)
-                    continue
-                yield _chunk(cid, model, None, "stop")
-                yield "data: [DONE]\n\n"
-                return
+            try:
+                while True:
+                    kind, val = await q.get()
+                    if kind == "piece":
+                        yield _chunk(cid, model, val)
+                        continue
+                    yield _chunk(cid, model, None, "stop")
+                    yield "data: [DONE]\n\n"
+                    return
+            finally:
+                job.cancelled = True        # client disconnected or finished: never keep generating for nobody
         return StreamingResponse(events(), media_type="text/event-stream")
     parts = []
-    while True:
-        kind, val = await q.get()
-        if kind == "piece":
-            parts.append(val)
-            continue
-        if val is not None:
-            return JSONResponse({"error": {"message": str(val)}}, status_code=500)
-        break
+    try:
+        while True:
+            kind, val = await q.get()
+            if kind == "piece":
+                parts.append(val)
+                continue
+            if val is not None:
+                return JSONResponse({"error": {"message": str(val)}}, status_code=500)
+            break
+    finally:
+        job.cancelled = True
     return JSONResponse({"id": cid, "object": "chat.completion", "created": int(time.time()), "model": model,
                          "choices": [{"index": 0, "finish_reason": "stop",
                                       "message": {"role": "assistant", "content": "".join(parts)}}], "usage": {}})
