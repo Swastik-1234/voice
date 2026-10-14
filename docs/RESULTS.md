@@ -150,3 +150,19 @@ Round-trip test: speak a sentence containing a quantity, transcribe it back with
 **Decision:** Bulbul is the live voice (native accent, ~0.3 s first audio in calls), with the LLM instructed to write
 Devanagari words plus digit quantities for it. Kokoro stays as the automatic fallback. Live call with Sarvam
 brain + Bulbul: LLM first token 0.23-0.28 s, TTS first audio 0.26-0.34 s, full reply ~1.3 s, acknowledgement ~0.4 s.
+
+## 11. Live-call fixes, A/B on the gym (2026-10-15)
+Before (commit f953520) vs after (8b3ebbf): same seed 101, same Groq simulated buyer, Sarvam talker. The "after" run lost
+11 of 20 dialogues to Groq rate limits, so this is the 9 scenarios both runs completed (paired, small sample):
+
+| metric | before | after |
+|---|---|---|
+| full qualification | 4/9 | 5/9 |
+| quantity correct | 6/9 | 8/9 |
+| city correct | 7/9 | 8/9 |
+| quantity confirmed | 4/9 | 6/9 |
+| ASR quantity error recovered | 0/9 | 4/9 |
+| judge mean | 79.6 | 90.7 |
+
+Directionally better on every entity metric, mainly from the grounding check and context-aware hints. It needs a
+full 30-scenario rerun when Groq quota allows.
