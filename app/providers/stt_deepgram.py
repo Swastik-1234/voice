@@ -125,6 +125,9 @@ class DeepgramSTT(STTStream):
                 if not self.closing:
                     asyncio.create_task(self._reconnect())
 
+    async def rescue(self, pcm16: bytes) -> tuple[str, float]:
+        return await transcribe_clip(pcm16)
+
     async def finalize(self) -> None:
         if self.ws:
             try:
@@ -144,3 +147,24 @@ class DeepgramSTT(STTStream):
                 pass
         if self._reader:
             self._reader.cancel()
+
+
+async def transcribe_clip(pcm16: bytes) -> tuple[str, float]:
+    """Second chance for a short answer the STREAM missed. Measured on a live call: nova-3 streaming returned
+    nothing for a lone "हां" right after the agent spoke (the call sat silent for 23 s); batch mode on the
+    same 1 s clip got it with 0.88 confidence. Costs ~2 s, so it runs only when the stream stays empty."""
+    import io
+    import wave
+
+    import httpx
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(settings.mic_sample_rate)
+        w.writeframes(pcm16)
+    params = [("model", settings.deepgram_model), ("language", settings.deepgram_language), ("numerals", "true"),
+              ("punctuate", "true")]
+    async with httpx.AsyncClient(timeout=8) as c:
+        r = await c.post("https://api.deepgram.com/v1/listen", params=params, content=buf.getvalue(),
+                         headers={"Authorization": f"Token {settings.deepgram_api_key}", "Content-Type": "audio/wav"})
+    alt = r.json()["results"]["channels"][0]["alternatives"][0]
+    return alt.get("transcript", "").strip(), float(alt.get("confidence", 0))

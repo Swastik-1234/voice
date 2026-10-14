@@ -74,7 +74,7 @@ def _strip_false_currency(text: str) -> str:
 
 # Instant acknowledgements ("latency masking"): humans answer within ~300 ms, an LLM+TTS reply takes ~1.5 s.
 # A short pre-synthesised filler in the agent's own voice fills that gap the moment the caller's turn ends.
-FILLERS = {"agent": ["जी,", "अच्छा,", "ठीक है,", "समझ गई,"], "customer": ["हाँ,", "अच्छा,", "हम्म,"]}
+FILLERS = {"agent": ["जी,", "हम्म,", "अच्छा,"], "customer": ["हाँ,", "अच्छा,", "हम्म,"]}
 ACK_LEAD = re.compile(r"^\s*(जी हाँ|जी|अच्छा|ठीक है|समझ गई|समझ गया|हाँ|हम्म|ji|jee|achha|accha|theek hai|thik hai|samajh gayi|haan|hmm)"
                       r"(?=[\s,।.!?]|$)\s*[,।.!]?\s*", re.I)        # word boundary: never cut "जीएसटी"
 
@@ -154,6 +154,7 @@ class CallSession:
         self.prev_committed_until = 0.0
         self.committed_until = 0.0   # STT-clock time (s) of the last word already committed to a turn
         self.pending_word_end = 0.0  # end time of the newest word in the current (uncommitted) turn
+        self.first_new_word: float | None = None   # STT-clock start of the first word after the last commit
 
         # voice activity
         self.in_speech = False
@@ -171,6 +172,10 @@ class CallSession:
         self.fillers: dict[str, bytes] = {}          # filler text -> PCM, synthesised once per call
         self.last_filler: str | None = None
         self.filler_played: str | None = None
+        # missed-answer rescue: VAD heard the caller but streaming STT produced no words
+        self.rescue_seg = -1          # index of the last user segment we tried to rescue
+        self.rescue_t = 0.0           # call-time we asked the stream to finalize it
+        self.rescue_task: asyncio.Task | None = None
         self._turn_loop: asyncio.Task | None = None
         self._state_tasks: set[asyncio.Task] = set()
 
@@ -272,7 +277,13 @@ class CallSession:
         if self.speech_run_ms < settings.bargein_min_speech_ms and not self.in_speech:
             return
         need = 2 if self.user_level else 3        # uncalibrated: can't tell caller from background yet
-        if len(self._real_words()) < need:
+        # words starting within 0.8 s of the turn we just cut are the SAME sentence (we committed mid-utterance):
+        # one word is enough evidence, and the undo below merges them back into that turn
+        continuation = (self.state == "thinking" and self.first_new_word is not None
+                        and self.first_new_word - self.committed_until < 0.8)
+        if continuation:
+            need = 1
+        if len(self._real_words() if not continuation else self._turn_text().split()) < need:
             return
         if self.state == "speaking":
             await self._interrupt("barge_in")
@@ -305,6 +316,8 @@ class CallSession:
             if w["end"] <= self.committed_until + 0.02:   # already used in a committed turn (interim->final)
                 continue
             self.pending_word_end = max(self.pending_word_end, w["end"])
+            if self.first_new_word is None:
+                self.first_new_word = w["start"]
             e = self._word_energy(w)
             # Gate only while the AGENT holds the floor: that's when background chatter causes harm
             # (false barge-ins). During the caller's own turn every confident word is accepted.
@@ -341,6 +354,7 @@ class CallSession:
 
     def _clear_turn(self):
         self.finals, self.final_confs, self.final_words, self.interim, self.turn_start = [], [], [], "", None
+        self.first_new_word = None
 
     # ------------------------------------------------------------------ end-of-turn
     async def _turn_loop_fn(self):
@@ -361,6 +375,7 @@ class CallSession:
             return
         text = self._turn_text()
         if not text:
+            await self._maybe_rescue()
             return
         budget = silence_budget_ms(text)
         silence_ms = (self.now() - self.last_voice) * 1000 if not self.in_speech else 0
@@ -376,7 +391,7 @@ class CallSession:
         self._pending_ack_ms = ack.ack_ms
         if self.interim:  # ask STT to flush the in-progress segment, wait briefly for it
             await self.stt.finalize()
-            for _ in range(10):
+            for _ in range(20):            # Deepgram answers Finalize in ~100-400 ms; cutting at an interim splits turns
                 await asyncio.sleep(0.03)
                 if not self.interim:
                     break
@@ -386,7 +401,70 @@ class CallSession:
                 self.interim = ""
         await self._commit_turn(silence_ms)
 
+    async def _maybe_rescue(self):
+        """The caller spoke (VAD) but the stream gave no words: short answers like "हां" after the agent stops are
+        sometimes never emitted by streaming STT, and the call goes silent. Step 1 (0.5 s after they stop): ask
+        the stream to finalize. Step 2 (0.7 s later, still nothing): transcribe that clip in batch mode."""
+        if not self.user_segments or self.in_speech or self.rescue_task:
+            return
+        i = len(self.user_segments) - 1
+        s, e = self.user_segments[i]
+        now = self.now()
+        if i <= self.rescue_seg and self.rescue_t == 0.0:
+            return
+        if i > self.rescue_seg:
+            # only real caller speech: long enough, while the agent was silent, and loud enough to be the caller
+            if e - s < 0.2 or now - e < 0.5 or s < self.play_end - 0.1:
+                return
+            seg = self.frame_rms[int(s * 1000 / FRAME_MS): int(e * 1000 / FRAME_MS) + 1]
+            loud = float(np.percentile(seg, 75)) if seg else 0.0
+            floor = 0.5 * self.user_level if self.user_level else 1500.0
+            self.rescue_seg = i
+            if loud < floor:
+                return
+            self.rescue_t = now
+            await self.stt.finalize()
+            return
+        if now - self.rescue_t < 0.7:
+            return
+        self.rescue_t = 0.0
+        if not hasattr(self.stt, "rescue"):
+            return
+        pcm = self._mic_clip(s - 0.25, e + 0.25)
+
+        async def run():
+            try:
+                text, conf = await self.stt.rescue(pcm)
+            except Exception as ex:
+                log.info("asr rescue failed: %s", ex)
+                return
+            finally:
+                self.rescue_task = None
+            if not text or conf < 0.8 or self._turn_text() or self.state != "listening":
+                return
+            last_agent = next((m["content"] for m in reversed(self.history) if m["role"] == "assistant"), "")
+            if last_agent and fuzz.partial_ratio(text.lower(), last_agent.lower()) >= 80:
+                return                          # our own voice leaking back
+            self.finals.append(text)
+            self.final_confs.append(conf)
+            self.turn_start, self.last_text_change = s, self.now() - 1.0     # already silent: commit right away
+            await self._event("asr_rescue", detail=text[:60])
+        self.rescue_task = asyncio.create_task(run())
+
+    def _mic_clip(self, a: float, b: float) -> bytes:
+        """Caller audio between call-times a and b (16 kHz PCM16)."""
+        sr, parts = settings.mic_sample_rate, []
+        for start, x in self.rec.user_chunks[::-1]:
+            end = start + len(x) / sr
+            if end < a:
+                break
+            if start > b:
+                continue
+            parts.append(x[max(0, int((a - start) * sr)): max(0, int((b - start) * sr))])
+        return b"".join(p.tobytes() for p in parts[::-1])
+
     async def _commit_turn(self, endpoint_ms: float):
+        self.rescue_t, self.rescue_seg = 0.0, len(self.user_segments) - 1     # these words arrived: nothing to rescue
         text = " ".join(self.finals).strip()
         if not text:
             self._clear_turn()

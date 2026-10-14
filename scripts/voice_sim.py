@@ -26,7 +26,7 @@ BACKGROUND_VOICE = "6b02ffe5-e3cb-48c0-a023-c72f85953375"  # "Sneha" - someone e
 BACKGROUND_LINES = ["Arre suno, chai banaoge kya?", "Kal market chalna hai, yaad rakhna.", "Woh charger kahan rakha hai?"]
 SCRIPTS = {
     "buyer_qualification": [
-        "Haan ji, boliye.",
+        "Haan.",
         "Haan mujhe PVC pipe chahiye, chaar inch wala.",
         "Dhai hazaar meter chahiye.",
         "Haan sahi hai. Delivery Indore mein chahiye, agle hafte tak.",

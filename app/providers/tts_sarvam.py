@@ -1,8 +1,13 @@
 """Sarvam Bulbul streaming TTS (India-native voices; same vendor as the Sarvam LLM; data processed in India).
 
-Protocol (wss://api.sarvam.ai/text-to-speech/ws): a config message, then text chunks, then a flush. Audio
-comes back as base64 MP3 segments, which we decode to PCM16 at our pipeline rate so the rest of the system
-(barge-in, recording, browser playback) is unchanged. A "final" event marks the end of the reply.
+Protocol (wss://api.sarvam.ai/text-to-speech/ws): a config message, then text chunks, each followed by a flush.
+Audio comes back as base64 raw PCM16 (linear16) at our pipeline rate, so it is played as-is.
+Two measured pitfalls this design avoids:
+  * MP3 output is one continuous stream cut into ~0.36 s fragments. Decoding each fragment on its own adds
+    decoder padding every 0.36 s (audible breaks mid-word). linear16 needs no decoding at all.
+  * Without a flush, Bulbul holds a short sentence ("समझ गई।") until min_buffer_size characters arrive,
+    i.e. until the NEXT sentence: +1.5 s of dead air. We flush after every sentence; each flush ends with a
+    "final" event, so the stream is done when every flush has been answered.
 One WebSocket per reply keeps cancellation trivial: closing the socket stops generation (barge-in).
 """
 from __future__ import annotations
@@ -12,7 +17,6 @@ import base64
 import json
 import logging
 
-import miniaudio
 import numpy as np
 from websockets.asyncio.client import connect
 
@@ -28,20 +32,14 @@ VOICE_MAP = {"a81fccdc-5595-4dfc-ae76-4de6a515b8a2": "neha",     # Asha (cleares
              "4877b818-c7fe-4c89-b1cf-eadf8e23da72": "rahul"}    # Ramesh
 
 
-def mp3_to_pcm16(mp3: bytes, rate: int, keep_lead_ms: int = 30, keep_tail_ms: int = 90) -> bytes:
-    """Decode one MP3 segment and trim its edge silence. Each segment carries encoder padding plus Bulbul's own
-    lead-in/tail silence; concatenated as-is they create 300-500 ms gaps inside a sentence (choppy, robotic)."""
-    d = miniaudio.decode(mp3, output_format=miniaudio.SampleFormat.SIGNED16, nchannels=1, sample_rate=rate)
-    x = np.asarray(d.samples, dtype=np.int16)
-    if len(x) == 0:
-        return b""
-    env = np.abs(x.astype(np.int32))
-    voiced = np.nonzero(env > 400)[0]
+def trim_lead(pcm: bytes, rate: int, keep_ms: int = 40) -> bytes:
+    """Bulbul starts every synthesised segment with ~100-250 ms of silence; between sentences that reads as a
+    hesitation. Keep a short natural lead-in."""
+    x = np.frombuffer(pcm, np.int16)
+    voiced = np.nonzero(np.abs(x.astype(np.int32)) > 300)[0]
     if len(voiced) == 0:
         return b""
-    a = max(0, voiced[0] - rate * keep_lead_ms // 1000)
-    b = min(len(x), voiced[-1] + rate * keep_tail_ms // 1000)
-    return x[a:b].tobytes()
+    return x[max(0, voiced[0] - rate * keep_ms // 1000):].tobytes()
 
 
 class SarvamTTSStream(TTSStream):
@@ -54,6 +52,10 @@ class SarvamTTSStream(TTSStream):
         self._texts: list[str] = []
         self._t = 0.0
         self.ws = None
+        self.flushes = 0             # flushes sent; each one is answered by a "final" event
+        self.finals = 0
+        self.ended = False
+        self._seg_start = True       # next audio chunk is the first of a synthesised segment
         self._ready = asyncio.Event()
         self._task = asyncio.create_task(self._open())
 
@@ -63,18 +65,27 @@ class SarvamTTSStream(TTSStream):
                                     additional_headers={"Api-Subscription-Key": settings.sarvam_api_key})
             await self.ws.send(json.dumps({"type": "config", "data": {
                 "model": settings.sarvam_tts_model, "language_code": "hi-IN", "speaker": self.speaker, "pace": settings.sarvam_tts_pace,
-                "speech_sample_rate": settings.tts_sample_rate, "output_audio_codec": "mp3", "output_audio_bitrate": "64k",
-                "min_buffer_size": 60, "max_chunk_length": 250}}))   # bigger chunks = continuous prosody
+                "speech_sample_rate": settings.tts_sample_rate, "output_audio_codec": "linear16",
+                "min_buffer_size": 30, "max_chunk_length": 250}}))
             self._ready.set()
             async for raw in self.ws:
                 msg = json.loads(raw)
                 kind = msg.get("type")
                 if kind == "audio":
-                    pcm = mp3_to_pcm16(base64.b64decode(msg["data"]["audio"]), settings.tts_sample_rate)
-                    self._t += len(pcm) / 2 / settings.tts_sample_rate
-                    self.queue.put_nowait(pcm)
+                    pcm = base64.b64decode(msg["data"]["audio"])
+                    if len(pcm) % 2:
+                        pcm = pcm[:-1]
+                    if self._seg_start:
+                        pcm = trim_lead(pcm, settings.tts_sample_rate)
+                        self._seg_start = not pcm
+                    if pcm:
+                        self._t += len(pcm) / 2 / settings.tts_sample_rate
+                        self.queue.put_nowait(pcm)
                 elif kind == "event" and msg.get("data", {}).get("event_type") == "final":
-                    break
+                    self.finals += 1
+                    self._seg_start = True
+                    if self.ended and self.finals >= self.flushes:
+                        break
                 elif kind == "error":
                     self.error = str(msg.get("data", {}).get("message", msg))[:200]
                     log.error("sarvam tts error: %s", self.error)
@@ -94,11 +105,14 @@ class SarvamTTSStream(TTSStream):
             await self._ready.wait()
             if self.ws and not self.error:
                 await self.ws.send(json.dumps({"type": "text", "data": {"text": text}}))
+                await self.ws.send(json.dumps({"type": "flush"}))     # speak it now, don't wait for more text
+                self.flushes += 1
 
     async def end_text(self) -> None:
         await self._ready.wait()
-        if self.ws and not self.error and not self.cancelled:
-            await self.ws.send(json.dumps({"type": "flush"}))
+        self.ended = True
+        if self.ws and self.finals >= self.flushes:
+            await self.ws.close()            # every segment already answered: the reader loop ends, audio() returns
 
     async def audio(self):
         while True:

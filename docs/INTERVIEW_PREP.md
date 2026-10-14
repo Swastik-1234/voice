@@ -94,6 +94,12 @@ the LLM and TTS need. A leading "जी," in the LLM reply is stripped so it is 
 * Abandoned requests kept generating after client timeouts, and the server ground to a halt under memory
   pressure. Fixed with job cancellation on disconnect.
 * PyTorch (Kokoro) and MLX (Whisper) segfault in one process on macOS, so each ML runtime runs in its own service.
+* Switching TTS to Sarvam Bulbul made calls feel broken. Replaying the caller's recorded mic audio through the
+  pipeline (`scripts/replay_call.py`) found three causes, none of them the LLM: (1) MP3 fragments decoded one by
+  one put gaps every 0.36 s, so I switched to raw PCM; (2) Bulbul holds a short sentence until 60 characters
+  arrive, so I flush per sentence (first audio 2.0 s → 0.55 s); (3) streaming STT sometimes never emits a lone
+  "हां", so the call sat silent for 23 s. Now: finalize when VAD ends with no words, then a batch re-recognition of
+  that clip. Plus: a turn cut mid-sentence is merged back if the next word starts within 0.8 s.
 * A benchmark that repeated one sentence said MPS was 2x faster than CPU for TTS. On unseen sentences it was
   3x *slower*. Benchmarks now use varied inputs.
 
