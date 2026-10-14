@@ -70,8 +70,8 @@ def _strip_false_currency(text: str) -> str:
 # Instant acknowledgements ("latency masking"): humans answer within ~300 ms, an LLM+TTS reply takes ~1.5 s.
 # A short pre-synthesised filler in the agent's own voice fills that gap the moment the caller's turn ends.
 FILLERS = {"agent": ["जी,", "अच्छा,", "ठीक है,", "समझ गई,"], "customer": ["हाँ,", "अच्छा,", "हम्म,"]}
-ACK_LEAD = re.compile(r"^\s*(जी|जी हाँ|अच्छा|ठीक है|समझ गई|समझ गया|हाँ|हम्म|ji|jee|achha|accha|theek hai|thik hai|samajh gayi|haan|hmm)"
-                      r"\s*[,।.!]?\s*", re.I)
+ACK_LEAD = re.compile(r"^\s*(जी हाँ|जी|अच्छा|ठीक है|समझ गई|समझ गया|हाँ|हम्म|ji|jee|achha|accha|theek hai|thik hai|samajh gayi|haan|hmm)"
+                      r"(?=[\s,।.!?]|$)\s*[,।.!]?\s*", re.I)        # word boundary: never cut "जीएसटी"
 
 
 @dataclass
@@ -362,6 +362,10 @@ class CallSession:
         if silence_ms < budget and stable_ms < budget + 900:
             return
         silence_ms = max(silence_ms, stable_ms - 900)
+        # acknowledge NOW (before waiting for the STT to finalise): a "जी," is natural even mid-thought
+        ack = TurnMetrics(turn=0)
+        await self._play_filler(ack)
+        self._pending_ack_ms = ack.ack_ms
         if self.interim:  # ask STT to flush the in-progress segment, wait briefly for it
             await self.stt.finalize()
             for _ in range(10):
@@ -397,7 +401,7 @@ class CallSession:
         self._spawn_state_update()
         await self._set_state("thinking")
         self.reply_task = asyncio.create_task(self._reply(hints, m, t_last_voice=self.last_voice))
-        await self._play_filler(m)
+        m.ack_ms, self._pending_ack_ms = getattr(self, "_pending_ack_ms", 0), 0
 
     def _spawn_state_update(self):
         if self._state_tasks or self.state_llm is None:     # one in flight is enough / disabled on-device
@@ -423,6 +427,7 @@ class CallSession:
         self.tts_stream = await self.tts.new_stream(self.pb.voice_id, "hi")
         audio_task = asyncio.create_task(self._pump_audio(self.tts_stream, m, t_last_voice))
         full, buf, first_tok, first_push = "", "", None, None
+        ack_stripped = False
         try:
             async for tok in self.llm.stream(msgs):
                 if first_tok is None:
@@ -434,8 +439,14 @@ class CallSession:
                 if "[[" in buf and "]]" not in buf[buf.index("[["):]:
                     continue
                 buf = TAG_RE.sub("", buf)
-                if first_push is None and self.filler_played and len(buf) > 12:
-                    buf = ACK_LEAD.sub("", buf, count=1)      # "जी," was already said as the filler
+                if first_push is None and self.filler_played and not ack_stripped:
+                    m_ack = ACK_LEAD.match(buf)
+                    if m_ack and m_ack.end() == len(buf):
+                        continue                              # only "जी," so far: wait before speaking it
+                    if m_ack:
+                        buf = buf[m_ack.end():]               # the filler already said it
+                    if buf.strip():
+                        ack_stripped = True
                 while True:
                     mt = PHRASE_END.search(buf)
                     # the FIRST phrase may break at an early comma so audio starts sooner; later ones need 25+ chars
