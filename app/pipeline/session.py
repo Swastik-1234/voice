@@ -66,6 +66,20 @@ NEAR_FIELD_RATIO = 0.33  # a word quieter than 1/3 of the caller's own level (~ 
 _UNIT_AFTER = r"\s*(?:kg|kilo|ton|tonne|piece|pieces|pcs|meter|metre|litre|liter|bag|box|quintal|set|roll|किलो|टन|पीस|मीटर|लीटर)"
 
 
+# LLMs writing Devanagari drift into formal Hindi even when told not to. A phone agent saying "क्षमा कीजिए"
+# sounds like a robot reading a notice; swap the usual offenders for what people actually say.
+SPOKEN = [(re.compile(p), r) for p, r in [
+    (r"क्षमा\s*(कीजिएगा|कीजिए|करें|चाहती हूँ|चाहती हूं)", "सॉरी"), (r"माफ़?\s*(कीजिएगा|कीजिए|करें)", "सॉरी"),
+    (r"आवश्यकता", "ज़रूरत"), (r"कृपया", "प्लीज़"), (r"धन्यवाद", "थैंक यू"), (r"सूचित", "बता"),
+    (r"प्राप्त", "मिल"), (r"उपलब्ध", "अवेलेबल"), (r"संपर्क", "कॉन्टैक्ट")]]
+
+
+def spoken_hindi(text: str) -> str:
+    for p, r in SPOKEN:
+        text = p.sub(r, text)
+    return text
+
+
 def _strip_false_currency(text: str) -> str:
     """The STT sometimes formats a spoken quantity as money ("4,500 piece" -> "₹4,500 piece"). A number
     followed by a unit is a quantity, never a price: drop the rupee sign there."""
@@ -261,6 +275,11 @@ class CallSession:
                     self.speech_run_ms = 0
                     self.in_speech = False
 
+    def _is_echo(self) -> bool:
+        text = self._turn_text()
+        return bool(self.agent_text_now and text and fuzz.partial_ratio(text.lower(), self.agent_text_now.lower()) >= 80
+                    and len(text) >= 6)
+
     def _real_words(self) -> list[str]:
         """Words heard since the last commit that are not backchannels and not an echo of the agent."""
         text = self._turn_text()
@@ -312,7 +331,12 @@ class CallSession:
         kept = []
         for w in ev.words:
             if w.get("confidence", 1) < MIN_WORD_CONF:
-                continue
+                # Low confidence alone isn't noise: Deepgram scores a lone "हां" at 0.2-0.5. Keep it when the agent is
+                # silent and the word is loud (the caller, close to the mic); drop it otherwise (fan, TV, echo).
+                e = self._word_energy(w)
+                loud = e is not None and e >= (0.5 * self.user_level if self.user_level else 1500)
+                if not (self.state == "listening" and loud and w.get("confidence", 1) >= 0.15):
+                    continue
             if w["end"] <= self.committed_until + 0.02:   # already used in a committed turn (interim->final)
                 continue
             self.pending_word_end = max(self.pending_word_end, w["end"])
@@ -389,6 +413,7 @@ class CallSession:
         ack = TurnMetrics(turn=0)
         await self._play_filler(ack)
         self._pending_ack_ms = ack.ack_ms
+        heard = self._turn_text()
         if self.interim:  # ask STT to flush the in-progress segment, wait briefly for it
             await self.stt.finalize()
             for _ in range(20):            # Deepgram answers Finalize in ~100-400 ms; cutting at an interim splits turns
@@ -399,6 +424,8 @@ class CallSession:
                 self.finals.append(self.interim)
                 self.final_confs.append(0.8)
                 self.interim = ""
+            if not self.finals and heard:   # the final re-scored the words below threshold: trust what we heard
+                self.finals, self.final_confs = [heard], [0.6]
         await self._commit_turn(silence_ms)
 
     async def _maybe_rescue(self):
@@ -464,11 +491,11 @@ class CallSession:
         return b"".join(p.tobytes() for p in parts[::-1])
 
     async def _commit_turn(self, endpoint_ms: float):
-        self.rescue_t, self.rescue_seg = 0.0, len(self.user_segments) - 1     # these words arrived: nothing to rescue
         text = " ".join(self.finals).strip()
         if not text:
             self._clear_turn()
             return
+        self.rescue_t, self.rescue_seg = 0.0, len(self.user_segments) - 1     # these words arrived: nothing to rescue
         self.prev_committed_until = self.committed_until
         self.committed_until = max(self.committed_until, self.pending_word_end)
         conf = sum(self.final_confs) / len(self.final_confs) if self.final_confs else 1.0
@@ -518,6 +545,7 @@ class CallSession:
         self.tts_stream = await self.tts.new_stream(self.pb.voice_id, "hi")
         audio_task = asyncio.create_task(self._pump_audio(self.tts_stream, m, t_last_voice))
         full, buf, first_tok, first_push = "", "", None, None
+        rest, pushed_first = "", False
         ack_stripped = False
         try:
             async for tok in self.llm.stream(msgs):
@@ -555,11 +583,23 @@ class CallSession:
                         first_push = time.monotonic()
                         self.tts_stream.first_push = first_push
                     phrase = MARKDOWN.sub("", phrase)
+                    if sentence_only and first_push is not None and pushed_first:
+                        # after the first sentence, collect the rest and synthesise it as ONE segment: the LLM finishes
+                        # long before sentence 1 has played, and one segment keeps the intonation continuous
+                        rest += phrase
+                        if len(rest) < 160:
+                            continue
+                        phrase, rest = rest, ""
+                    pushed_first = True
+                    phrase = spoken_hindi(phrase) if sentence_only else phrase
                     self.agent_text_now += phrase
                     await self.tts_stream.push_text(phrase)
             buf = MARKDOWN.sub("", TAG_RE.sub("", buf)).strip()
             if NARRATION.match(buf):
                 buf = ""
+            buf = (rest + " " + buf).strip()
+            if self.voice_needs_sentences:
+                buf = spoken_hindi(buf)
             if buf:
                 if first_push is None:
                     self.tts_stream.first_push = time.monotonic()
@@ -577,6 +617,8 @@ class CallSession:
             return
         self.pending_tags = TAG_RE.findall(full)
         spoken = MARKDOWN.sub("", TAG_RE.sub("", full)).strip()
+        if self.voice_needs_sentences:
+            spoken = spoken_hindi(spoken)            # history = what the caller actually heard
         if self.filler_played:
             spoken = f"{self.filler_played} {ACK_LEAD.sub('', spoken, count=1)}".strip()
         # keep the tag in history when nothing was spoken, so no message is ever empty
@@ -620,6 +662,8 @@ class CallSession:
 
     async def _speak(self, text: str, metrics: TurnMetrics | None):
         """Speak fixed text (the opening line), still streamed and interruptible."""
+        if self.voice_needs_sentences:
+            text = spoken_hindi(text)
         self.agent_text_now = text
         self.tts_stream = await self.tts.new_stream(self.pb.voice_id, "hi")
         self.tts_stream.first_push = time.monotonic()
@@ -653,8 +697,13 @@ class CallSession:
     async def _on_reply_played(self):
         # a 1-2 word "haan/hmm" said while the agent spoke is a backchannel, not a new turn
         self.undo_used = False
-        if self._turn_text() and not self._real_words():
-            self._clear_turn()                      # only "haan/hmm" or an echo of our own voice
+        last_q = next((m["content"] for m in reversed(self.history) if m["role"] == "assistant"), "").rstrip().endswith("?")
+        answered_question = (last_q and self.turn_start is not None and self.turn_start >= self.play_end - 1.5
+                             and not self._is_echo())
+        if self._turn_text() and not self._real_words() and not answered_question:
+            # only "haan/hmm" mid-sentence or an echo of our own voice. But "हां" over the END of a question is
+            # the answer: people reply as soon as they hear the question, slightly before our audio ends.
+            self._clear_turn()
         self.agent_text_now = ""
         self.turn_held = bool(self._turn_text())
         await self._set_state("listening")

@@ -8,10 +8,11 @@ update()          - runs in the BACKGROUND after each user turn: a small LLM fil
 from __future__ import annotations
 
 import json
+import re
 import logging
 
 from app.agent.entities import extract_quantities, same_quantity
-from app.agent.knowledge import confusable_with, search_catalog
+from app.agent.knowledge import confusable_with, match_city, search_catalog
 from app.agent.playbooks import Playbook
 from app.config import settings
 from app.providers.base import LLM
@@ -19,10 +20,13 @@ from app.providers.base import LLM
 log = logging.getLogger("state")
 
 LOW_ASR_CONF = 0.70
+AFFIRM = {"हां", "हाँ", "हा", "जी", "सही", "है", "ठीक", "बिल्कुल", "yes", "haan", "han", "ji", "sahi", "hai", "theek",
+          "ok", "okay", "ओके", "correct", "right", "हम्म"}
 
 
 def hints_for_turn(pb: Playbook, user_text: str, asr_conf: float, low_conf_streak: int) -> str:
     lines = [f"CALL STATE (live, private): {json.dumps(pb.slots, ensure_ascii=False)}"]
+    consistent = False      # the caller's words fit what we asked/know: low ASR confidence alone is no reason to re-ask
     if pb.id == "buyer_qualification":
         hits = [h for h in search_catalog(user_text) if h["score"] >= 80]
         if hits:
@@ -33,7 +37,22 @@ def hints_for_turn(pb: Playbook, user_text: str, asr_conf: float, low_conf_strea
                 lines.append(f"WARNING: '{h['name']}' is easily confused with '{other}'. Confirm which one.")
         qs = extract_quantities(user_text)
         prev = pb.slots.get("quantity") if isinstance(pb.slots.get("quantity"), dict) else None
-        if qs:
+        expected_city = pb.context.get("city")
+        city = match_city(user_text, [expected_city] if expected_city else None)
+        if city:
+            consistent = True
+            heard = f" (heard '{city[1]}')" if city[1].lower() != city[0].lower() else ""
+            lines.append(f"Caller's city: {city[0]}{heard}. Accept it; do NOT ask the city again.")
+        if qs and prev and not qs[0]["unit"] and prev.get("unit") and abs(qs[0]["value"] - (prev.get("value") or -1)) < 1e-6:
+            # "बीस" after we already have 20 meter: a repeat, not a new number without a unit
+            consistent = True
+            lines.append(f"Caller repeated {qs[0]['value']:g}: matches {prev.get('value')} {prev.get('unit')} we have. "
+                         f"Treat as confirmed and move to the next question.")
+        elif qs and prev and qs[0]["unit"] and same_quantity(qs[0], prev):
+            consistent = True
+            lines.append(f"Caller confirmed {prev.get('value')} {prev.get('unit')} again. Treat as confirmed; do NOT read it "
+                         f"back again, move to the next question.")
+        elif qs:
             q = qs[0]
             if prev and pb.slots.get("confirmed_quantity") and q["unit"] and not same_quantity(q, prev):
                 # a confirmed entity never changes silently: ASR errors often surface as a "new" number later
@@ -43,8 +62,11 @@ def hints_for_turn(pb: Playbook, user_text: str, asr_conf: float, low_conf_strea
                 lines.append(f"Parsed quantity: {q['value']:g} {q['unit']}. Read it back to confirm.")
             else:
                 lines.append(f"Heard number {q['value']:g} but NO UNIT. Ask the unit (kg / piece / meter...).")
-    if asr_conf < LOW_ASR_CONF:
-        lines.append(f"Speech recognition confidence was low ({asr_conf:.2f}). Politely confirm what you heard.")
+    words = re.sub(r"[^\w\u0900-\u097F ]", " ", user_text.lower()).split()
+    if words and len(words) <= 4 and all(w in AFFIRM for w in words):
+        consistent = True                       # "हां सही है" at 0.6 confidence is still a yes
+    if asr_conf < LOW_ASR_CONF and not consistent:
+        lines.append(f"Speech recognition confidence was low ({asr_conf:.2f}). Briefly confirm what you heard (one short question).")
     if low_conf_streak >= 2 and pb.ai_role == "agent":
         lines.append("You have failed to understand twice. Offer a WhatsApp follow-up or a human colleague ([[WHATSAPP]] / [[HANDOFF]]).")
     return "\n".join(lines)
@@ -109,7 +131,29 @@ async def update(llm: LLM, pb: Playbook, history: list[dict]) -> dict:
         log.warning("state update failed: %s", e)
         return {}
     slots = out.get("slots") or {}
+    q = slots.get("quantity")
+    if isinstance(q, dict) and q.get("value") is not None and not grounded_quantity(q, history):
+        # The extractor "repairs" garbled speech: "दिहाई हेज़ा" (ढाई हज़ार = 2500) became 1500, and the agent then read
+        # back a number the caller never said. A quantity is only accepted if the caller's own words contain it.
+        log.info("dropped ungrounded quantity %s", q)
+        slots.pop("quantity")
+        slots.pop("confirmed_quantity", None)
     for k in pb.slots:
         if k in slots and slots[k] not in (None, "", [], {}):
             pb.slots[k] = slots[k]
     return out
+
+
+def grounded_quantity(q: dict, history: list[dict]) -> bool:
+    """Does any caller turn contain this number (as digits or Hindi/English number words)?"""
+    try:
+        v = float(q["value"])
+    except (TypeError, ValueError):
+        return False
+    for m in history:
+        if m["role"] != "user":
+            continue
+        for x in extract_quantities(m["content"]):
+            if abs(x["value"] - v) < 1e-6:
+                return True
+    return False

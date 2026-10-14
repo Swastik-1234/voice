@@ -42,6 +42,40 @@ def trim_lead(pcm: bytes, rate: int, keep_ms: int = 40) -> bytes:
     return x[max(0, voiced[0] - rate * keep_ms // 1000):].tobytes()
 
 
+def trim_tail(pcm: bytes, rate: int, keep_ms: int = 140) -> bytes:
+    """...and ends it with ~300-500 ms of silence. Keep a natural short pause between segments."""
+    x = np.frombuffer(pcm, np.int16)
+    voiced = np.nonzero(np.abs(x.astype(np.int32)) > 300)[0]
+    if len(voiced) == 0:
+        return x[: rate * keep_ms // 1000].tobytes()
+    return x[: min(len(x), voiced[-1] + rate * keep_ms // 1000)].tobytes()
+
+
+def shorten_pauses(pcm: bytes, rate: int, max_ms: int = 260, to_ms: int = 200) -> bytes:
+    """Bulbul pauses ~360-380 ms at every comma/question mark; on a phone that sounds halting. Cap internal
+    silences (20 ms frames below the voice threshold) at 200 ms."""
+    x = np.frombuffer(pcm, np.int16)
+    f = rate // 50
+    n = len(x) // f
+    if n < 3:
+        return pcm
+    quiet = np.abs(x[: n * f].reshape(n, f).astype(np.int32)).max(1) < 300
+    keep, i = [], 0
+    while i < n:
+        j = i
+        while j < n and quiet[j]:
+            j += 1
+        if j > i:                                     # silence run [i, j)
+            run = j - i
+            keep.append(x[i * f: (i + (to_ms // 20 if run * 20 > max_ms else run)) * f])
+            i = j
+        else:
+            keep.append(x[i * f:(i + 1) * f])
+            i += 1
+    keep.append(x[n * f:])
+    return np.concatenate(keep).tobytes()
+
+
 class SarvamTTSStream(TTSStream):
     def __init__(self, speaker: str):
         self.speaker = speaker
@@ -56,6 +90,8 @@ class SarvamTTSStream(TTSStream):
         self.finals = 0
         self.ended = False
         self._seg_start = True       # next audio chunk is the first of a synthesised segment
+        self._trail_ms = 0           # silence (ms) at the end of what we already emitted
+        self._held = b""             # newest chunk, held back until we know whether it ends a segment (tail trim)
         self._ready = asyncio.Event()
         self._task = asyncio.create_task(self._open())
 
@@ -79,10 +115,12 @@ class SarvamTTSStream(TTSStream):
                         pcm = trim_lead(pcm, settings.tts_sample_rate)
                         self._seg_start = not pcm
                     if pcm:
-                        self._t += len(pcm) / 2 / settings.tts_sample_rate
-                        self.queue.put_nowait(pcm)
+                        self._emit(self._held)
+                        self._held = pcm
                 elif kind == "event" and msg.get("data", {}).get("event_type") == "final":
                     self.finals += 1
+                    self._emit(trim_tail(self._held, settings.tts_sample_rate) if self._held else b"")
+                    self._held = b""
                     self._seg_start = True
                     if self.ended and self.finals >= self.flushes:
                         break
@@ -98,6 +136,25 @@ class SarvamTTSStream(TTSStream):
             self.queue.put_nowait(_DONE)
             if self.ws:
                 await self.ws.close()
+
+    def _emit(self, pcm: bytes):
+        if pcm:
+            pcm = shorten_pauses(pcm, settings.tts_sample_rate)
+            # a pause can straddle two chunks: count the silence already played at the end of the previous one
+            rate = settings.tts_sample_rate
+            f = rate // 50
+            x = np.frombuffer(pcm, np.int16)
+            loud = np.nonzero(np.abs(x.astype(np.int32)) > 300)[0]
+            lead = (loud[0] if len(loud) else len(x)) // f * 20          # ms of leading silence
+            if self._trail_ms + lead > 260:
+                cut = min(lead, max(0, lead - max(0, 200 - self._trail_ms))) // 20 * f
+                x = x[cut:]
+                loud = loud - cut if len(loud) else loud
+            self._trail_ms = ((len(x) - 1 - loud[-1]) // f * 20) if len(loud) else self._trail_ms + len(x) // f * 20
+            pcm = x.tobytes()
+        if pcm and not self.cancelled:
+            self._t += len(pcm) / 2 / settings.tts_sample_rate
+            self.queue.put_nowait(pcm)
 
     async def push_text(self, text: str) -> None:
         if text.strip() and not self.cancelled:

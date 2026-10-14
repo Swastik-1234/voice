@@ -7,6 +7,8 @@ anything that is not in this file.
 """
 from __future__ import annotations
 
+import re
+
 from rapidfuzz import fuzz, process
 
 CATALOG = [
@@ -108,6 +110,29 @@ def confusable_with(product: str) -> str | None:
 
 CITIES = ["Indore", "Ludhiana", "Surat", "Nagpur", "Pune", "Delhi", "Mumbai", "Ahmedabad", "Jaipur", "Kanpur",
           "Rajkot", "Coimbatore", "Tiruppur", "Kolkata", "Chennai", "Hyderabad", "Bengaluru", "Noida", "Lucknow"]
+
+
+CITY_HI = {"इंदौर": "Indore", "लुधियाना": "Ludhiana", "सूरत": "Surat", "नागपुर": "Nagpur", "पुणे": "Pune",
+           "दिल्ली": "Delhi", "मुंबई": "Mumbai", "अहमदाबाद": "Ahmedabad", "जयपुर": "Jaipur", "कानपुर": "Kanpur",
+           "राजकोट": "Rajkot", "कोयंबटूर": "Coimbatore", "तिरुपुर": "Tiruppur", "कोलकाता": "Kolkata", "चेन्नई": "Chennai",
+           "हैदराबाद": "Hyderabad", "बेंगलुरु": "Bengaluru", "नोएडा": "Noida", "लखनऊ": "Lucknow"}
+
+
+def match_city(text: str, extra: list[str] | None = None) -> tuple[str, str] | None:
+    """Fuzzy city match on the caller's words -> (city, word heard). STT turns "Indore" into "Indoor" or "इंदोर";
+    an exact-match agent then re-asks the city three times (seen on a live call)."""
+    from rapidfuzz import fuzz
+    names = {c.lower(): c for c in CITIES + (extra or [])}
+    names.update(CITY_HI)
+    best = None
+    for w in re.findall(r"[\w\u0900-\u097F]+", text):
+        if len(w) < 4:
+            continue
+        for key, city in names.items():
+            s = fuzz.ratio(w.lower(), key)
+            if s >= 80 and (best is None or s > best[2]):
+                best = (city, w, s)
+    return (best[0], best[1]) if best else None
 
 
 def keyterms(extra: list[str] | None = None) -> list[str]:
