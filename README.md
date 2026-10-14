@@ -14,7 +14,22 @@ See [docs/RESEARCH.md](docs/RESEARCH.md).
 |---|---|---|---|
 | 📦 **Buyer qualification** (VANI-style) | IndiaMART caller | Buyer | Structured lead: product, specs, quantity+unit, city, timeline, purpose. Read-back confirmation, WhatsApp/human handoff |
 | 💼 **Seller pitch** | IndiaMART sales consultant | SME seller | Package recommendation, objection handling, next step |
-| 🎯 **Trainer** | SME seller with *hidden* budget, objection and need | Sales trainee | Coaching scorecard with timestamped evidence plus a "what they were hiding" reveal |
+| 🎯 **Sales training** | SME seller with a *hidden* budget, objection and need | Sales trainee | Coaching scorecard with timestamped evidence plus a "what they were hiding" reveal |
+
+**Operator console** (http://localhost:8765):
+
+| Page | What it shows |
+|---|---|
+| Live call | Talk to the agent; live lead capture, per-turn latency, events; post-call QA scorecard, audit and WhatsApp follow-up draft |
+| Call library | Every call with its recording, PII-redacted transcript, QA score, audit verdict, and CSV export of leads |
+| Analytics | Calls, qualification rate, QA score, audit-verified rate, median latency, handoffs |
+| Agent quality | The agent's measured performance on simulated buyers, broken down by buyer behaviour |
+| Control tower | Provider health at boot, fallback chains, turn-taking parameters, compliance policy |
+
+**After every call:** a QA scorecard (LLM judge, evidence required), speech analytics, a **second-model audit**
+that re-transcribes the recording and re-checks the captured quantity (IndiaMART runs the same check before
+matchmaking), and a WhatsApp follow-up drafted from the structured lead. **PII** (phone, email, PAN, GSTIN,
+Aadhaar) is redacted before anything is written to disk.
 
 ## Architecture
 
@@ -82,6 +97,13 @@ timeouts. `PROFILE=offline` runs everything on-device.
 
 Results, including a failed SFT run and how it was caught: [docs/RESULTS.md](docs/RESULTS.md).
 
+## On-device mode (no cloud)
+`PROFILE=offline` runs the whole agent on an Apple-Silicon laptop:
+* **STT:** our fine-tuned Whisper-turbo (LoRA baked into MLX weights). Real-voice quantity accuracy **88%** vs 12% for the base model.
+* **LLM:** Qwen3-4B 4-bit on MLX, plus our SFT/DPO adapters (PEFT LoRA converted to MLX, stacked exactly).
+  A custom OpenAI-compatible server with a single MLX thread, **token-level priority for voice turns**, and per-prefix KV caching.
+* **TTS:** Kokoro-82M Hindi in its own process (PyTorch and MLX crash when they share one process on macOS).
+
 ## Run it
 
 ```bash
@@ -89,6 +111,7 @@ python -m venv .venv && .venv/bin/pip install -r requirements.txt && ./scripts/d
 cp .env.example .env    # DEEPGRAM_API_KEY, CARTESIA_API_KEY, SARVAM_API_KEY, GROQ_API_KEY
 .venv/bin/uvicorn app.server:app --port 8765        # open http://localhost:8765 (Chrome, headphones)
 ```
+Or start everything (cloud :8765, on-device :8766, local LLM :8081, local TTS :8082): `scripts/start_all.sh`
 
 Offline (Apple Silicon, no API keys):
 ```bash
