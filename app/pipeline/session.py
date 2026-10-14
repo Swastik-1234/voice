@@ -138,6 +138,7 @@ class CallSession:
         self.interim = ""
         self.turn_start: float | None = None
         self.low_conf_streak = 0
+        self.slot_snapshots: list[str] = []   # lead state after each caller turn: detects a call going in circles
         self.turn_held = False      # caller speech arrived while the agent was speaking
         self.last_text_change = 0.0  # call-time the caller's transcript last changed
         self.undo_used = False       # premature-endpoint undo allowed once per committed turn
@@ -404,6 +405,11 @@ class CallSession:
         self.turn_held = False
         self.metrics.append(m)
         hints = call_state.hints_for_turn(self.pb, text, conf, self.low_conf_streak)
+        self.slot_snapshots.append(json.dumps(self.pb.slots, sort_keys=True, ensure_ascii=False))
+        if self.pb.ai_role == "agent" and len(self.slot_snapshots) >= 4 and len(set(self.slot_snapshots[-4:])) == 1:
+            # three caller turns in a row added nothing: stop re-asking, move to another channel
+            hints += ("\nSTUCK: the last 3 exchanges added no new information (likely a bad line or unclear audio). "
+                      "Do NOT repeat the same question. Offer to continue on WhatsApp ([[WHATSAPP]]) or a human colleague.")
         self._spawn_state_update()
         await self._set_state("thinking")
         self.reply_task = asyncio.create_task(self._reply(hints, m, t_last_voice=self.last_voice))
