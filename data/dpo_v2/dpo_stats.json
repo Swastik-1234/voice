@@ -1,0 +1,17 @@
+{
+  "prompts": 325,
+  "pairs": 171,
+  "rule_pairs": 92,
+  "rejected_because": {
+    "too_long": 37,
+    "re_greeting": 5,
+    "repeats_previous": 6,
+    "ignored_missing_unit": 22,
+    "too_many_questions": 16,
+    "stalls": 7,
+    "missing_readback": 5,
+    "ignored_confusable": 1,
+    "quoted_price": 1,
+    "wrong_readback": 2
+  }
+}
