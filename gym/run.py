@@ -35,11 +35,11 @@ MAX_TURNS = 14
 
 class Roles:
     """Same role chains as live calls (settings.talker etc.), with more retries for batch work."""
-    def __init__(self, talker: str | None = None):
+    def __init__(self, talker: str | None = None, caller: str | None = None, state: str | None = None):
         self.talker = chain(talker or settings.talker, max_retries=6)
-        self.state = chain(settings.gym_state_llm, max_retries=6)
+        self.state = chain(state or settings.gym_state_llm, max_retries=6)
         self.judge = chain(settings.judge_llm, max_retries=2)
-        self.caller = chain(settings.gym_caller_llm, max_retries=6)
+        self.caller = chain(caller or settings.gym_caller_llm, max_retries=6)
 
 
 async def agent_reply(talker: ChainLLM, msgs: list[dict]) -> tuple[str, str]:
@@ -58,7 +58,7 @@ async def run_one(s: Scenario, R: Roles, noise: float, seed: int) -> dict:
     t0 = time.time()
     for _ in range(MAX_TURNS):
         said = MARKDOWN.sub("", await R.caller.complete(caller_messages(s, dialogue), temperature=0.8,
-                                                        max_tokens=300, reasoning=None)).strip()
+                                                        max_tokens=120, reasoning=None, timeout=120)).strip()
         caller_turns = sum(1 for w, _ in dialogue if w == "caller")
         agent_closed = bool(turns) and bool({"END_CALL", "HANDOFF", "WHATSAPP"} & set(TAG_RE.findall(turns[-1]["output"])))
         # premature hang-ups by the simulator would end calls before the agent can do its job
@@ -75,7 +75,8 @@ async def run_one(s: Scenario, R: Roles, noise: float, seed: int) -> dict:
         if hung_up:
             break
         hints = call_state.hints_for_turn(pb, heard, conf, low_streak)
-        msgs = call_state.build_messages(history, hints)
+        student = R.talker.members[0].provider in ("mlx", "ollama", "vllm")   # local students: trained format
+        msgs = call_state.build_messages(history, hints, student=student)
         raw, model = await agent_reply(R.talker, msgs)
         tags = TAG_RE.findall(raw)
         spoken = MARKDOWN.sub("", TAG_RE.sub("", raw)).strip()
@@ -143,10 +144,11 @@ def summarize(results: list[dict]) -> dict:
     }
 
 
-async def main(n: int, noise: float, judge: bool, concurrency: int, seed: int, tag: str, talker: str | None = None):
+async def main(n: int, noise: float, judge: bool, concurrency: int, seed: int, tag: str, talker: str | None = None,
+               caller: str | None = None, state: str | None = None):
     out = ROOT / "data" / "gym" / f"{time.strftime('%Y%m%d-%H%M%S')}-{tag}"
     out.mkdir(parents=True, exist_ok=True)
-    R = Roles(talker)
+    R = Roles(talker, caller, state)
     sem = asyncio.Semaphore(concurrency)
     results: list[dict] = []
 
@@ -191,6 +193,8 @@ if __name__ == "__main__":
     ap.add_argument("--concurrency", type=int, default=2)
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--tag", default="baseline")
-    ap.add_argument("--talker", default=None, help="override talker chain, e.g. ollama:asha-sft")
+    ap.add_argument("--talker", default=None, help="override talker chain, e.g. mlx:mlx-community/Qwen3-4B-Instruct-2507-4bit")
+    ap.add_argument("--caller", default=None, help="override simulated-caller chain")
+    ap.add_argument("--state", default=None, help="override state-tracker chain")
     a = ap.parse_args()
-    asyncio.run(main(a.n, a.noise, a.judge, a.concurrency, a.seed, a.tag, a.talker))
+    asyncio.run(main(a.n, a.noise, a.judge, a.concurrency, a.seed, a.tag, a.talker, a.caller, a.state))

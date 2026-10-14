@@ -47,7 +47,8 @@ print("pairs:", len(ds))
 trainer = DPOTrainer(
     model=model, ref_model=None, tokenizer=tok, train_dataset=split["train"], eval_dataset=split["test"],
     args=DPOConfig(
-        beta=0.1, learning_rate=5e-6, num_train_epochs=2, max_steps=8 if QUICK else -1,
+        # 79 pairs -> ~36 optimizer steps; LoRA DPO needs a larger LR than full-weight DPO (5e-6 barely moved)
+        beta=0.1, learning_rate=2e-5, num_train_epochs=4, max_steps=8 if QUICK else -1,
         per_device_train_batch_size=1, gradient_accumulation_steps=8, warmup_ratio=0.1, lr_scheduler_type="cosine",
         max_length=MAX_LEN, max_prompt_length=MAX_LEN - 256, logging_steps=5, eval_strategy="no", save_strategy="no",
         fp16=not torch.cuda.is_bf16_supported(), bf16=torch.cuda.is_bf16_supported(), optim="adamw_8bit",

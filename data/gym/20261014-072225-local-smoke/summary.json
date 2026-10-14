@@ -1,0 +1,29 @@
+{
+  "n": 1,
+  "full_qualification_rate": 0.0,
+  "product_accuracy": 1.0,
+  "quantity_accuracy": 0.0,
+  "city_accuracy": 1.0,
+  "timeline_capture": 0.0,
+  "purpose_capture": 1.0,
+  "quantity_confirmation_rate": 1.0,
+  "asr_quantity_errors_injected": 1,
+  "asr_quantity_error_recovery_rate": 0.0,
+  "handoff_accuracy": 1.0,
+  "avg_agent_turns": 5.0,
+  "avg_words_per_turn": 11.0,
+  "multi_question_turn_share": 0.8,
+  "fallback_turn_share": 0.0,
+  "judge_mean": null,
+  "qualification_rate_by_trait": {
+    "busy_caller": 0.0,
+    "vague_brief": 0.0,
+    "wants_human": 0.0
+  },
+  "noise": 0.25,
+  "talker": "mlx:mlx-community/Qwen3-4B-Instruct-2507-4bit",
+  "caller": "mlx:mlx-community/Qwen3-4B-Instruct-2507-4bit",
+  "state": "mlx:mlx-community/Qwen3-4B-Instruct-2507-4bit",
+  "judge": "sarvam:sarvam-105b > groq:openai/gpt-oss-120b",
+  "seed": 101
+}
