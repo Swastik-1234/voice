@@ -118,17 +118,35 @@ failed judge calls would have trained on up to 70 *random* preferences; that bug
 ## 9. End-to-end: does the trained student make better calls? (on-device, paired)
 Same 20 simulated buyers (seed 101), same local simulated caller and state tracker; only the talker changes.
 
-| On-device Qwen3-4B (MLX 4-bit) | Base | **+ SFT** |
-|---|---|---|
-| Leads fully qualified | 40% | **70%** |
-| Quantity accuracy | 65% | **75%** |
-| City accuracy | 65% | **95%** |
-| Quantity read back | 90% | **100%** |
-| Correct escalation | 75% | **90%** |
-| Turns asking more than one question | 74% | **37%** |
-| Buyer says numbers in Hindi words | 25% | **50%** |
-| Buyer gives a number without a unit | 40% | **80%** |
-| Vague requirement | 0% | **50%** |
+| On-device Qwen3-4B (MLX 4-bit) | Base | **+ SFT** | + SFT + DPO v2 |
+|---|---|---|---|
+| Leads fully qualified | 40% | **70%** | 65% |
+| Quantity accuracy | 65% | **75%** | 70% |
+| City accuracy | 65% | **95%** | 95% |
+| Quantity read back | 90% | **100%** | 100% |
+| Correct escalation | 75% | **90%** | 90% |
+| Turns asking more than one question | 74% | 37% | **34%** |
+| Buyer says numbers in Hindi words | 25% | **50%** | – |
+| Buyer gives a number without a unit | 40% | **80%** | – |
+| Vague requirement | 0% | **50%** | – |
 
 SFT on 352 verified teacher turns (from 56 calls that succeeded against ground truth) lifts full qualification
 from 40% to 70%. It is the default on-device model. The cloud teacher (Sarvam 105B) is at 83% on the 30-scenario eval.
+
+**DPO v2** (171 pairs: 92 judge-free rule-based + 79 verified; held-out reward accuracy 0.55, margin +0.12) made
+replies shorter and more focused (15.6 vs 18.3 words/turn, 34% vs 37% multi-question turns) but did not raise
+qualification (65% vs 70%, one lead out of 20: within noise). **SFT remains the on-device default.** The
+bottleneck for DPO is preference-data volume, not the method.
+
+## 10. Voice: Sarvam Bulbul vs on-device Kokoro ([scripts/bench_tts.py](../scripts/bench_tts.py))
+Round-trip test: speak a sentence containing a quantity, transcribe it back with Deepgram, check the quantity survives.
+
+| Voice | First audio | Quantities understood | Accent |
+|---|---|---|---|
+| Kokoro-82M (on-device, CPU) | 0.35-0.6 s idle; 2.6-7 s under load | 7/8 (Hindi number words) | non-native |
+| Sarvam Bulbul v3 "neha", Hindi number words | ~0.46 s | 8/16 | native Hindi |
+| **Sarvam Bulbul v3 "neha", digits** | **~0.46 s** | **11/16** | **native Hindi** |
+
+**Decision:** Bulbul is the live voice (native accent, ~0.3 s first audio in calls), with the LLM instructed to write
+Devanagari words plus digit quantities for it. Kokoro stays as the automatic fallback. Live call with Sarvam
+brain + Bulbul: LLM first token 0.23-0.28 s, TTS first audio 0.26-0.34 s, full reply ~1.3 s, acknowledgement ~0.4 s.

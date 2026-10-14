@@ -45,7 +45,7 @@ Browser mic (WebRTC echo cancellation) ──16 kHz PCM──► FastAPI WebSock
    per-turn hints (local, ~1 ms): catalogue match · quantity parser · confusable warning · CONFLICT lock
                                                                      ▼
    Talker LLM chain (Sarvam 105B-conversations → Groq fallback | local MLX student) ─ streamed by phrase ─►
-   TTS (Cartesia sonic | local Kokoro) ─► browser          ║  background: state tracker LLM → lead JSON
+   TTS (Sarvam Bulbul | Cartesia | local Kokoro) ─► browser          ║  background: state tracker LLM → lead JSON
                                                                      ▼
    Post-call: recording (stereo) · speech analytics · LLM-judge scorecard with evidence
 ```
