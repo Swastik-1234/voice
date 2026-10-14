@@ -103,10 +103,20 @@ def _words_to_number(tokens: list[str]) -> tuple[float | None, int]:
 
 _DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
 
+# Nukta letters (ज़ फ़ ड़ ...) exist both precomposed (U+095B) and as letter + U+093C; STT engines emit either.
+# NFC maps both to the same sequence, so normalise the input AND the vocabulary.
+import unicodedata as _ud
+_nfc = lambda s: _ud.normalize("NFC", s)
+_NUM_WORDS = {_nfc(k): v for k, v in _NUM_WORDS.items()}
+_FRACTIONS = {_nfc(k): v for k, v in _FRACTIONS.items()}
+_PREFIX_MOD = {_nfc(k): v for k, v in _PREFIX_MOD.items()}
+_MULT = {_nfc(k): v for k, v in _MULT.items()}
+_UNIT_LOOKUP = {_nfc(k): v for k, v in _UNIT_LOOKUP.items()}
+
 
 def extract_quantities(text: str) -> list[dict]:
     """All "<number> <unit>" mentions, e.g. 'dhai hazaar kilo' -> {'value': 2500, 'unit': 'kg'}."""
-    toks = _TOKEN.findall(text.translate(_DEVANAGARI_DIGITS))
+    toks = _TOKEN.findall(_nfc(text).translate(_DEVANAGARI_DIGITS))
     out, i = [], 0
     while i < len(toks):
         val, n = _words_to_number(toks[i:])

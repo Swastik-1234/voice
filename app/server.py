@@ -96,8 +96,8 @@ async def modes():
     return {"modes": catalogue_of_modes(),
             "providers": {"stt": settings.stt_provider, "llm": next((x for x in settings.talker.split(",")
                           if PROVIDER_STATUS.get(x) in (None, "ok", "on-device")), settings.talker.split(",")[0]),
-                          "tts_effective": "kokoro (on-device fallback)" if settings.tts_provider == "cartesia"
-                          and PROVIDER_STATUS.get("cartesia (tts)", "ok") != "ok" else settings.tts_provider,
+                          "tts_effective": {"sarvam": "sarvam bulbul", "cartesia": "cartesia", "local": "kokoro (on-device)"}
+                          .get(settings.tts_provider, settings.tts_provider),
                           "tts": settings.tts_provider}}
 
 

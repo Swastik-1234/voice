@@ -31,6 +31,11 @@ _VOICE_RULES = """VOICE RULES (this is a phone call, not chat):
 SCRIPTS = {
     "roman": ('Write Hindi words in Roman script (e.g. "aapko kitni quantity chahiye?").',
               'Numbers: write as digits with unit ("500 kg", "2 tonne", "35,000 rupees").'),
+    # Sarvam Bulbul: Devanagari words, numbers as DIGITS (its normaliser reads "2,500" more clearly than
+    # spelled-out words: 11/16 vs 8/16 quantities understood in our round-trip test)
+    "devanagari_digits": ('Write EVERYTHING in Devanagari script, including English words, product names and units '
+                          '(e.g. "जी, आपको कितने पीवीसी पाइप चाहिए, किलो में या पीस में?"). Never use Latin letters.',
+                          'Numbers: write them as DIGITS with the unit in Devanagari ("500 किलो", "2,500 मीटर").'),
     "devanagari": ('Write EVERYTHING in Devanagari script, including English words, product names and units '
                    '(e.g. "जी, आपको कितने पीवीसी पाइप चाहिए, किलो में या पीस में?"). Never use Latin letters.',
                    'Numbers: write them as Hindi words in Devanagari with the unit ("पाँच सौ किलो", "ढाई हज़ार मीटर").'),
@@ -258,7 +263,7 @@ _DEV_ENQUIRY = {"PVC pipe price": "पीवीसी पाइप के रे
 def use_script(pb: Playbook, script: str) -> Playbook:
     """Switch a playbook to the script the active TTS voice can pronounce (also rewrites the opening line)."""
     pb.script = script
-    if script != "devanagari":
+    if not script.startswith("devanagari"):
         return pb
     c = pb.context
     if pb.id == "buyer_qualification":

@@ -5,11 +5,12 @@
  },
  {
   "provider": "sarvam",
-  "status": "unavailable: Credits exhausted. Add credits in the API Dashboard."
+  "ttfb_median_ms": 475,
+  "numbers_understood": "5/8"
  },
  {
   "provider": "local",
-  "ttfb_median_ms": 8955,
+  "ttfb_median_ms": 4270,
   "numbers_understood": "7/8"
  }
 ]

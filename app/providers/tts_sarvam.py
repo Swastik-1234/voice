@@ -23,7 +23,7 @@ log = logging.getLogger("tts.sarvam")
 _DONE = object()
 URL = "wss://api.sarvam.ai/text-to-speech/ws?model={model}&send_completion_event=true"
 # playbook voice ids (Cartesia) -> Bulbul v3 speakers
-VOICE_MAP = {"a81fccdc-5595-4dfc-ae76-4de6a515b8a2": "priya",    # Asha / Neha
+VOICE_MAP = {"a81fccdc-5595-4dfc-ae76-4de6a515b8a2": "neha",     # Asha (clearest numbers among female voices tested)
              "910fb75e-1d20-4840-ac63-ac6b26a71bdc": "aditya",   # Gurpreet
              "4877b818-c7fe-4c89-b1cf-eadf8e23da72": "rahul"}    # Ramesh
 
@@ -51,7 +51,7 @@ class SarvamTTSStream(TTSStream):
             self.ws = await connect(URL.format(model=settings.sarvam_tts_model), max_size=None,
                                     additional_headers={"Api-Subscription-Key": settings.sarvam_api_key})
             await self.ws.send(json.dumps({"type": "config", "data": {
-                "model": settings.sarvam_tts_model, "language_code": "hi-IN", "speaker": self.speaker, "pace": 1.05,
+                "model": settings.sarvam_tts_model, "language_code": "hi-IN", "speaker": self.speaker, "pace": settings.sarvam_tts_pace,
                 "speech_sample_rate": settings.tts_sample_rate, "output_audio_codec": "mp3", "output_audio_bitrate": "64k",
                 "min_buffer_size": 30, "max_chunk_length": 120}}))
             self._ready.set()
@@ -113,4 +113,4 @@ class SarvamTTS(TTS):
     out_of_credit = False
 
     async def new_stream(self, voice_id: str, language: str = "hi") -> SarvamTTSStream:
-        return SarvamTTSStream(VOICE_MAP.get(voice_id, "priya"))
+        return SarvamTTSStream(VOICE_MAP.get(voice_id, "neha"))

@@ -45,13 +45,18 @@ BACKCHANNEL = {"haan", "haa", "ha", "ji", "hmm", "hm", "ok", "okay", "achha", "a
                "boliye", "bolo", "bataiye", "बोलिए", "बोलो", "बताइए"}
 
 
-def speaks_devanagari_only(tts) -> bool:
-    """True when replies will be voiced by on-device Kokoro (local mode, or Cartesia out of credit)."""
-    from app.providers.tts_cartesia import CartesiaTTS
+def voice_script(tts) -> str:
+    """Which script the LLM must write so the active voice pronounces it as Hindi:
+    Cartesia -> Roman Hinglish; Sarvam Bulbul -> Devanagari + digits; Kokoro -> Devanagari + number words."""
     from app.providers.tts_local import LocalTTS
     if isinstance(tts, LocalTTS):
-        return True
-    return type(tts).__name__ == "FallbackTTS" and CartesiaTTS.out_of_credit
+        return "devanagari"
+    cloud = getattr(tts, "cloud", tts)
+    if type(tts).__name__ == "FallbackTTS" and type(cloud).out_of_credit:
+        return "devanagari"                       # will fall back to Kokoro
+    if type(cloud).__name__ == "SarvamTTS":
+        return "devanagari_digits"
+    return "roman"
 
 
 MIN_WORD_CONF = 0.4   # words below this are usually noise hallucinations ("Carro, carro" from a fan)
@@ -103,8 +108,9 @@ class CallSession:
                  state_llm: LLM | None = None):
         self.id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         self.pb, self.tts, self.llm = pb, tts, llm
-        if speaks_devanagari_only(tts):
-            use_script(pb, "devanagari")
+        script = voice_script(tts)
+        if script != "roman":
+            use_script(pb, script)
         self.state_llm = state_llm             # background tracker (None = disabled)
         if hasattr(llm, "on_fallback"):
             llm.on_fallback = lambda detail: self._event("llm_fallback", detail=detail)

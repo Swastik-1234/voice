@@ -130,7 +130,8 @@ RUN_NAMES = {   # gym tag -> what was compared (seed 101 = the fixed 30-scenario
     "baseline": ("Groq qwen3.8-27B", "eval"), "sarvam-baseline": ("Sarvam 105B", "eval"),
     "sarvam-v2-conflictlock": ("Sarvam 105B + confirmed-entity lock", "eval"),
     "student-base": ("On-device Qwen3-4B, base", "student"), "student-sft": ("On-device Qwen3-4B + SFT", "student"),
-    "student-dpo": ("On-device Qwen3-4B + SFT + DPO", "student"),
+    "student-dpo": ("On-device Qwen3-4B + SFT + DPO v1", "student"),
+    "student-dpo-v2": ("On-device Qwen3-4B + SFT + DPO v2", "student"),
     "datagen-1": ("Training-data generation (seed 202)", "data"), "datagen-2": ("Training-data generation (seed 303)", "data"),
     "datagen-3": ("Training-data generation (seed 404)", "data"),
 }
