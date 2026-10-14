@@ -100,7 +100,7 @@ Results, including a failed SFT run and how it was caught: [docs/RESULTS.md](doc
 ## On-device mode (no cloud)
 `PROFILE=offline` runs the whole agent on an Apple-Silicon laptop:
 * **STT:** our fine-tuned Whisper-turbo (LoRA baked into MLX weights). Real-voice quantity accuracy **88%** vs 12% for the base model.
-* **LLM:** Qwen3-4B 4-bit on MLX, plus our SFT/DPO adapters (PEFT LoRA converted to MLX, stacked exactly).
+* **LLM:** Qwen3-4B 4-bit on MLX + our SFT adapter (end-to-end lead qualification **40% → 70%** vs the base model; DPO adapters available) (PEFT LoRA converted to MLX, stacked exactly).
   A custom OpenAI-compatible server with a single MLX thread, **token-level priority for voice turns**, and per-prefix KV caching.
 * **TTS:** Kokoro-82M Hindi in its own process (PyTorch and MLX crash when they share one process on macOS).
 

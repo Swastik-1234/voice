@@ -4,7 +4,7 @@
 cd "$(dirname "$0")/.."
 mkdir -p data
 pgrep -f "app.local_tts_server" >/dev/null || nohup .venv/bin/python -m app.local_tts_server --port 8082 > data/tts_server.log 2>&1 &
-pgrep -f "app.local_llm_server" >/dev/null || nohup .venv/bin/python -m app.local_llm_server --port 8081 > data/mlx_server.log 2>&1 &
+pgrep -f "app.local_llm_server" >/dev/null || nohup .venv/bin/python -m app.local_llm_server --port 8081 --adapter models/asha-sft-mlx-adapter > data/mlx_server.log 2>&1 &
 pgrep -f "app.server:app --port 8765" >/dev/null || nohup .venv/bin/uvicorn app.server:app --port 8765 > data/server.log 2>&1 &
 pgrep -f "app.server:app --port 8766" >/dev/null || PROFILE=offline nohup .venv/bin/uvicorn app.server:app --port 8766 > data/server_offline.log 2>&1 &
 echo "waiting for services..."

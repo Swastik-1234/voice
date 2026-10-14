@@ -114,3 +114,21 @@ Roman Hinglish with an English accent).
 **Finding:** with 79 pairs DPO fit the training preferences but did **not** generalise. The bottleneck was
 judge capacity (free-tier quota), not the method. An earlier build that silently used the default order for
 failed judge calls would have trained on up to 70 *random* preferences; that bug was caught and fixed first.
+
+## 9. End-to-end: does the trained student make better calls? (on-device, paired)
+Same 20 simulated buyers (seed 101), same local simulated caller and state tracker; only the talker changes.
+
+| On-device Qwen3-4B (MLX 4-bit) | Base | **+ SFT** |
+|---|---|---|
+| Leads fully qualified | 40% | **70%** |
+| Quantity accuracy | 65% | **75%** |
+| City accuracy | 65% | **95%** |
+| Quantity read back | 90% | **100%** |
+| Correct escalation | 75% | **90%** |
+| Turns asking more than one question | 74% | **37%** |
+| Buyer says numbers in Hindi words | 25% | **50%** |
+| Buyer gives a number without a unit | 40% | **80%** |
+| Vague requirement | 0% | **50%** |
+
+SFT on 352 verified teacher turns (from 56 calls that succeeded against ground truth) lifts full qualification
+from 40% to 70%. It is the default on-device model. The cloud teacher (Sarvam 105B) is at 83% on the 30-scenario eval.
