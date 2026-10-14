@@ -176,6 +176,7 @@ async def ws_call(ws: WebSocket):
 
     tts = make_tts()
     session = CallSession(pb, make_stt_factory(), tts, make_llm(), send_json, send_audio, state_llm=make_state_llm())
+    session.source = "simulator" if start.get("source") == "simulator" else "live"
     await session.start()
     log.info("call %s started: %s", session.id, pb.title)
     try:

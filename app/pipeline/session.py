@@ -67,6 +67,13 @@ def _strip_false_currency(text: str) -> str:
     return re.sub(r"₹\s?([\d,\.]+)(?=" + _UNIT_AFTER + ")", r"\1", text, flags=re.I)
 
 
+# Instant acknowledgements ("latency masking"): humans answer within ~300 ms, an LLM+TTS reply takes ~1.5 s.
+# A short pre-synthesised filler in the agent's own voice fills that gap the moment the caller's turn ends.
+FILLERS = {"agent": ["जी,", "अच्छा,", "ठीक है,", "समझ गई,"], "customer": ["हाँ,", "अच्छा,", "हम्म,"]}
+ACK_LEAD = re.compile(r"^\s*(जी|जी हाँ|अच्छा|ठीक है|समझ गई|समझ गया|हाँ|हम्म|ji|jee|achha|accha|theek hai|thik hai|samajh gayi|haan|hmm)"
+                      r"\s*[,।.!]?\s*", re.I)
+
+
 @dataclass
 class TurnMetrics:
     turn: int
@@ -75,6 +82,7 @@ class TurnMetrics:
     tts_ttfb_ms: float = 0          # first text sent to TTS -> first audio byte
     voice_to_voice_ms: float = 0    # caller stops speaking -> agent audio starts (what humans feel)
     interrupted: bool = False
+    ack_ms: float = 0               # caller stops -> instant acknowledgement starts (0 = none played)
     overlap: bool = False           # caller spoke during the agent's turn; excluded from latency stats
 
 
@@ -152,6 +160,9 @@ class CallSession:
         self.play_end: float = 0.0                # call-time (s) when queued audio finishes playing
         self.pending_tags: list[str] = []
         self.ended = False
+        self.fillers: dict[str, bytes] = {}          # filler text -> PCM, synthesised once per call
+        self.last_filler: str | None = None
+        self.filler_played: str | None = None
         self._turn_loop: asyncio.Task | None = None
         self._state_tasks: set[asyncio.Task] = set()
 
@@ -176,6 +187,7 @@ class CallSession:
         await self.send_json({"type": "ready", "call_id": self.id, "mode": self.pb.id, "title": self.pb.title,
                               "ai_role": self.pb.ai_role, "slots": self.pb.slots})
         self._turn_loop = asyncio.create_task(self._turn_loop_fn())
+        asyncio.create_task(self._prepare_fillers())
         if getattr(self.llm, "members", None) and self.llm.members[0].provider in ("mlx", "ollama", "vllm"):
             # on-device LLM: prefill the KV cache with the system prompt while the opening line is playing,
             # so the first real turn only processes the caller's words (2.5 s -> ~0.7 s first token)
@@ -385,6 +397,7 @@ class CallSession:
         self._spawn_state_update()
         await self._set_state("thinking")
         self.reply_task = asyncio.create_task(self._reply(hints, m, t_last_voice=self.last_voice))
+        await self._play_filler(m)
 
     def _spawn_state_update(self):
         if self._state_tasks or self.state_llm is None:     # one in flight is enough / disabled on-device
@@ -421,6 +434,8 @@ class CallSession:
                 if "[[" in buf and "]]" not in buf[buf.index("[["):]:
                     continue
                 buf = TAG_RE.sub("", buf)
+                if first_push is None and self.filler_played and len(buf) > 12:
+                    buf = ACK_LEAD.sub("", buf, count=1)      # "जी," was already said as the filler
                 while True:
                     mt = PHRASE_END.search(buf)
                     # the FIRST phrase may break at an early comma so audio starts sooner; later ones need 25+ chars
@@ -457,11 +472,44 @@ class CallSession:
             return
         self.pending_tags = TAG_RE.findall(full)
         spoken = MARKDOWN.sub("", TAG_RE.sub("", full)).strip()
+        if self.filler_played:
+            spoken = f"{self.filler_played} {ACK_LEAD.sub('', spoken, count=1)}".strip()
         # keep the tag in history when nothing was spoken, so no message is ever empty
         self.history.append({"role": "assistant", "content": spoken or full.strip() or "(silence)"})
         self.transcript.append(TranscriptEntry("assistant", spoken, self.play_start or self.now(), self.play_end))
         await self.send_json({"type": "agent_text", "text": spoken, "interrupted": False})
         await self.send_json({"type": "metrics", **m.__dict__})
+
+    async def _prepare_fillers(self):
+        """Synthesise the acknowledgement fillers in this call's voice while the opening line plays."""
+        for text in FILLERS["customer" if self.pb.ai_role == "customer" else "agent"]:
+            try:
+                s = await self.tts.new_stream(self.pb.voice_id, "hi")
+                await s.push_text(text)
+                await s.end_text()
+                pcm = b"".join([a async for a in s.audio()])
+                if pcm:
+                    self.fillers[text] = pcm[: int(settings.tts_sample_rate * 2 * 0.9)]   # cap at 0.9 s
+            except Exception as e:
+                log.info("filler synthesis failed: %s", e)
+
+    async def _play_filler(self, m: TurnMetrics):
+        """Play a short acknowledgement right away; the real reply queues behind it on the client."""
+        import random
+        self.filler_played = None
+        choices = [f for f in self.fillers if f != self.last_filler]
+        if not choices or random.random() < 0.3:          # not every turn: constant fillers sound robotic
+            return
+        text = random.choice(choices)
+        pcm = self.fillers[text]
+        self.filler_played = self.last_filler = text
+        self.agent_text_now = text
+        start = max(self.now(), self.play_end)
+        m.ack_ms = round((start - self.last_voice) * 1000)
+        self.agent_segments.append([start, start + len(pcm) / 2 / settings.tts_sample_rate])
+        self.rec.add_agent(start, pcm, settings.tts_sample_rate)
+        self.play_end = self.agent_segments[-1][1]
+        await self.send_audio_out(pcm)
 
     async def _speak(self, text: str, metrics: TurnMetrics | None):
         """Speak fixed text (the opening line), still streamed and interruptible."""
@@ -549,6 +597,7 @@ class CallSession:
     def to_record(self) -> dict:
         return {
             "call_id": self.id, "mode": self.pb.id, "title": self.pb.title, "ai_role": self.pb.ai_role,
+            "source": getattr(self, "source", "live"),
             "context": self.pb.context, "slots": self.pb.slots, "duration_s": round(self.now(), 2),
             "transcript": [e.__dict__ for e in self.transcript],
             "metrics": [m.__dict__ for m in self.metrics], "events": self.events,

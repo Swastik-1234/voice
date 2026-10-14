@@ -7,7 +7,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<":
 const pct = (x) => x == null ? "–" : Math.round(x * 100) + "%";
 const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 let mode = "buyer_qualification", scenario = null, modes = {}, ws = null, micCtx = null, micStream = null, playCtx = null;
-let playHead = 0, sources = [], callStart = 0, timerId = null, latencies = [], libFilter = "all", libCache = [];
+let playHead = 0, sources = [], callStart = 0, timerId = null, latencies = [], libFilter = "all", libCache = [], showTests = false;
 
 // ================================================================= router
 const PAGES = ["call", "library", "detail", "analytics", "quality", "control"];
@@ -181,7 +181,8 @@ function renderLead(s) {
 function addLatency(m) {
   if (!m.overlap) latencies.push(m.voice_to_voice_ms);
   const max = Math.max(1500, m.voice_to_voice_ms);
-  const rows = [["Endpoint", m.endpoint_ms], ["LLM first token", m.llm_ttft_ms], ["TTS first audio", m.tts_ttfb_ms], ["Voice → voice", m.voice_to_voice_ms]];
+  const rows = [["Endpoint", m.endpoint_ms], ...(m.ack_ms ? [["Acknowledged", m.ack_ms]] : []), ["LLM first token", m.llm_ttft_ms],
+                ["TTS first audio", m.tts_ttfb_ms], ["Full reply", m.voice_to_voice_ms]];
   $("latency").innerHTML = rows.map(([k, v]) => `<div class="lat"><span>${k}</span><div class="track"><div class="bar" style="width:${Math.min(100, (v / max) * 100)}%"></div></div><span>${v} ms</span></div>`).join("");
   const s = [...latencies].sort((a, b) => a - b);
   $("latSummary").textContent = s.length ? `· p50 ${s[Math.floor(s.length / 2)]} ms` : "";
@@ -245,15 +246,18 @@ function auditHTML(a) {
 // ================================================================= library
 const AUDIT_CHIP = { verified: '<span class="chip good">✓ audited</span>', needs_review: '<span class="chip warn">⚠ review</span>' };
 async function loadLibrary() {
-  libCache = await fetch("/api/calls").then(r => r.json());
+  libCache = await fetch(`/api/calls?include_tests=${showTests}`).then(r => r.json());
   const tabs = [["all", "All"], ["buyer_qualification", "Buyer qualification"], ["seller_pitch", "Seller pitch"], ["trainer", "Sales training"]];
   $("libTabs").innerHTML = tabs.map(([k, l]) => `<button data-f="${k}" class="${libFilter === k ? "on" : ""}">${l} <span class="muted">${k === "all" ? libCache.length : libCache.filter(c => c.mode === k).length}</span></button>`).join("");
+  $("libTabs").insertAdjacentHTML("beforeend", `<label class="muted" style="margin-left:auto;display:flex;gap:6px;align-items:center;font-size:14px;cursor:pointer">
+      <input type="checkbox" id="showTests" ${showTests ? "checked" : ""}> Show test calls (simulated callers)</label>`);
+  $("showTests").onchange = (e) => { showTests = e.target.checked; loadLibrary(); };
   document.querySelectorAll("#libTabs button").forEach(b => b.onclick = () => { libFilter = b.dataset.f; loadLibrary(); });
   const rows = libCache.filter(c => libFilter === "all" || c.mode === libFilter);
   $("libGrid").innerHTML = rows.length ? rows.map(c => `<div class="card lcard">
       <div class="row" style="justify-content:space-between"><span class="label">${esc(c.industry)}</span>${c.score != null ? `<span class="chip violet">QA ${c.score}</span>` : ""}</div>
       <div class="title">${esc(c.mode_label)}${c.who ? ` · ${esc(c.who)}` : ""}</div>
-      <div class="row">${c.languages.map(l => `<span class="chip">${esc(l)}</span>`).join("")}${AUDIT_CHIP[c.audit] || ""}${c.qualified ? '<span class="chip good">qualified</span>' : ""}${c.handoff ? '<span class="chip">handoff</span>' : ""}</div>
+      <div class="row">${c.source === "simulator" ? '<span class="chip warn">test call</span>' : ""}${c.languages.map(l => `<span class="chip">${esc(l)}</span>`).join("")}${AUDIT_CHIP[c.audit] || ""}${c.qualified ? '<span class="chip good">qualified</span>' : ""}${c.handoff ? '<span class="chip">handoff</span>' : ""}</div>
       <div class="lead">${esc(c.lead || (c.outcome ? c.outcome.replace(/_/g, " ") : ""))}</div>
       ${c.has_audio ? `<audio controls preload="none" src="/api/calls/${c.call_id}/audio"></audio>` : ""}
       <div class="foot"><span>${new Date(c.created_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })} · ${mmss(c.duration_s || 0)}</span>

@@ -94,7 +94,7 @@ async def main(mode: str, scenario: str | None, barge: bool, url: str, noisy: bo
 
     state = {"s": "thinking", "agent_turns": 0, "done": False}
     async with connect(url, max_size=None) as ws:
-        await ws.send(json.dumps({"type": "start", "mode": mode, "scenario": scenario}))
+        await ws.send(json.dumps({"type": "start", "mode": mode, "scenario": scenario, "source": "simulator"}))
 
         async def reader():
             async for m in ws:
@@ -136,7 +136,8 @@ async def main(mode: str, scenario: str | None, barge: bool, url: str, noisy: bo
             while not (state["s"] == "listening" and state["agent_turns"] >= min_turns) and time.time() - t0 < timeout:
                 await ws.send(room.frame())
                 await asyncio.sleep(0.032)
-            for _ in range(10):                  # a beat of silence like a human
+            import random
+            for _ in range(int(random.uniform(0.4, 1.2) / 0.032)):   # humans answer after 0.4-1.2 s, not a fixed beat
                 await ws.send(room.frame())
                 await asyncio.sleep(0.032)
 

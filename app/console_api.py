@@ -22,7 +22,9 @@ INDUSTRY = {"PVC Pipe": "Pipes & Fittings", "Industrial Sewing Machine": "Indust
             "Capacitor": "Electrical", "Solar Panel": "Solar"}
 
 
-def _calls() -> list[tuple[dict, dict | None]]:
+def _calls(include_tests: bool = False) -> list[tuple[dict, dict | None]]:
+    """Live calls only by default; automated simulator calls (synthetic caller + injected room noise, used to
+    stress-test turn-taking) are kept for evaluation but hidden from the operator views."""
     out = []
     for p in sorted(settings.calls_dir.glob("*.json"), reverse=True):
         if p.name.endswith(".score.json"):
@@ -30,6 +32,8 @@ def _calls() -> list[tuple[dict, dict | None]]:
         try:
             rec = json.loads(p.read_text())
         except Exception:
+            continue
+        if rec.get("source") == "simulator" and not include_tests:
             continue
         sp = p.with_name(p.stem + ".score.json")
         out.append((rec, json.loads(sp.read_text()) if sp.exists() else None))
@@ -61,13 +65,13 @@ def _summary(rec: dict, card: dict | None) -> dict:
         "audit": audit.get("verdict"), "lead": lead, "qualified": _qualified(rec),
         "handoff": any(e["kind"] in ("handoff", "whatsapp") for e in rec.get("events", [])),
         "latency_p50": int(statistics.median(lat)) if lat else None,
-        "providers": rec.get("providers"), "has_audio": (settings.calls_dir / rec.get("audio", "-")).exists(),
+        "providers": rec.get("providers"), "source": rec.get("source", "live"), "has_audio": (settings.calls_dir / rec.get("audio", "-")).exists(),
     }
 
 
 @router.get("/calls")
-async def calls():
-    return [_summary(r, c) for r, c in _calls() if len(r.get("transcript", [])) >= 2]
+async def calls(include_tests: bool = False):
+    return [_summary(r, c) for r, c in _calls(include_tests) if len(r.get("transcript", [])) >= 2]
 
 
 @router.get("/calls/{call_id}/audio")

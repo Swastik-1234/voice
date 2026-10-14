@@ -67,7 +67,7 @@ a { color: var(--primary); text-decoration: none; }
 .chip.warn { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
 .chip.bad { background: var(--bad-bg); color: var(--bad); border-color: transparent; }
 .label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
-.tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.tabs { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .tabs button { border: 1px solid var(--line-2); background: var(--card); color: var(--ink-2); padding: 7px 14px; border-radius: 999px; cursor: pointer; font-weight: 500; font-size: 14px; }
 .tabs button.on { background: var(--ink); color: var(--card); border-color: var(--ink); }
 
