@@ -19,7 +19,13 @@ def _spoken(text: str) -> str:
     return TAG_RE.sub("", text).strip()
 
 
-def check_turn(output: str, hints: str = "", turn_index: int = 1, mode: str = "buyer_qualification") -> list[str]:
+def _sim(a: str, b: str) -> float:
+    from rapidfuzz import fuzz
+    return fuzz.ratio(a.lower(), b.lower()) / 100
+
+
+def check_turn(output: str, hints: str = "", turn_index: int = 1, mode: str = "buyer_qualification",
+               prev_reply: str = "") -> list[str]:
     v = []
     spoken = _spoken(output)
     words = spoken.split()
@@ -52,6 +58,13 @@ def check_turn(output: str, hints: str = "", turn_index: int = 1, mode: str = "b
             v.append("wrong_readback")
     if "NO UNIT" in hints and not re.search(r"\b(unit|kg|kilo|piece|meter|litre|ton|bag|box|किलो|पीस)\b", spoken, re.I):
         v.append("ignored_missing_unit")
+    if m and not [q for q in extract_quantities(spoken)]:
+        v.append("missing_readback")               # heard a quantity but didn't confirm it back
+    if prev_reply and spoken and _sim(spoken, _spoken(prev_reply)) > 0.85:
+        v.append("repeats_previous")               # looping on the same sentence
+    closing = bool(TAG_RE.search(output)) or re.search(r"(dhanyavaad|dhanyawad|shukriya|धन्यवाद|शुक्रिया)", spoken, re.I)
+    if mode == "buyer_qualification" and spoken and "?" not in spoken and not closing:
+        v.append("stalls")                         # neither asks anything nor closes: call loses momentum
     if "CONFLICT:" in hints and "?" not in spoken:
         v.append("ignored_conflict")
     if "WARNING:" in hints and "confused" in hints and "?" not in spoken:

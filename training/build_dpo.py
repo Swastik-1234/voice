@@ -108,10 +108,53 @@ async def main(src: Path, out: Path, concurrency: int):
     print(json.dumps(stats, indent=2))
 
 
+def rules_only(src: Path, out: Path, merge: list[Path]):
+    """Judge-free pairs: rejected = sample breaking the most rules, chosen = clean sample closest to the
+    verified teacher reply. Costs no API calls, so it scales with GPU sampling alone."""
+    from rapidfuzz import fuzz
+    rows = [json.loads(l) for l in open(src)]
+    pairs, why = [], Counter()
+    for r in rows:
+        prompt, outs = r["prompt"], [o for o in r["outputs"] if o.strip()]
+        h = hints_of(prompt)
+        prev = next((m["content"] for m in reversed(prompt) if m["role"] == "assistant"), "")
+        viol = [check_turn(o, h, turn_index=1, prev_reply=prev) for o in outs]
+        clean = [o for o, v in zip(outs, viol) if not v]
+        dirty = sorted([(len(v), o, v) for o, v in zip(outs, viol) if v], key=lambda x: -x[0])
+        if not clean and r.get("reference") and not check_turn(r["reference"], h, prev_reply=prev):
+            clean = [r["reference"]]
+        if not clean or not dirty:
+            continue
+        ref = r.get("reference") or ""
+        chosen = max(clean, key=lambda o: fuzz.ratio(o, ref))
+        _, rejected, v = dirty[0]
+        why.update(v)
+        pairs.append({"prompt": prompt, "chosen": chosen, "rejected": rejected, "source": "rules"})
+    seen = {json.dumps(p["prompt"][-1]["content"]) + p["rejected"] for p in pairs}
+    for m in merge:                         # keep earlier verified pairs (judge-ranked), de-duplicated
+        for l in open(m):
+            p = json.loads(l)
+            if json.dumps(p["prompt"][-1]["content"]) + p["rejected"] not in seen:
+                pairs.append({**p, "source": p.get("source", "judge+rules v1")})
+    out.mkdir(parents=True, exist_ok=True)
+    with open(out / "dpo_pairs.jsonl", "w") as f:
+        for p in pairs:
+            f.write(json.dumps(p, ensure_ascii=False) + "\n")
+    stats = {"prompts": len(rows), "pairs": len(pairs), "rule_pairs": sum(p["source"] == "rules" for p in pairs),
+             "rejected_because": dict(why)}
+    (out / "dpo_stats.json").write_text(json.dumps(stats, indent=2))
+    print(json.dumps(stats, indent=2))
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("src", type=Path)
     ap.add_argument("--out", type=Path, default=Path("data/train"))
     ap.add_argument("--concurrency", type=int, default=4)
+    ap.add_argument("--rules-only", action="store_true", help="judge-free pairs from rule violations")
+    ap.add_argument("--merge", type=Path, nargs="*", default=[], help="existing pair files to merge in")
     a = ap.parse_args()
-    asyncio.run(main(a.src, a.out, a.concurrency))
+    if a.rules_only:
+        rules_only(a.src, a.out, a.merge)
+    else:
+        asyncio.run(main(a.src, a.out, a.concurrency))
