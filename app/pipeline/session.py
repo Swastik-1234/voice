@@ -23,6 +23,7 @@ from typing import Awaitable, Callable
 
 from app.agent import state as call_state
 from app.agent.knowledge import keyterms
+from app.analysis.compliance import redact_record
 from app.agent.playbooks import Playbook, use_script
 from app.config import settings
 from app.pipeline.recorder import Recorder
@@ -559,7 +560,8 @@ class CallSession:
 
     def save(self) -> dict:
         settings.calls_dir.mkdir(parents=True, exist_ok=True)
-        rec = self.to_record()
+        rec = redact_record(self.to_record())          # PII never reaches disk in clear text
+        rec["created_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         rec["audio"] = str(self.rec.save(settings.calls_dir / f"{self.id}.wav").name)
         (settings.calls_dir / f"{self.id}.json").write_text(json.dumps(rec, ensure_ascii=False, indent=2))
         return rec

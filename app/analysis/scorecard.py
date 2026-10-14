@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 
-from app.analysis import speech_metrics
+from app.analysis import followup, speech_metrics
 from app.providers.base import LLM
 
 RUBRICS = {
@@ -90,6 +90,7 @@ async def build(llm: LLM, rec: dict) -> dict:
         card["judge"] = await judge(llm, rec)
     except Exception as e:
         card["judge"] = {"error": str(e)[:300]}
+    card["followup"] = followup.draft(rec)
     if rec["mode"] == "trainer":
         card["hidden_reveal"] = {
             "persona": rec["context"]["name"], **rec["context"]["hidden"],

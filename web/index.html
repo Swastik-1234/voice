@@ -3,64 +3,116 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sales Voice Agent</title>
+<title>Asha · IndiaMART Voice Agent</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Albert+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<header>
-  <div class="brand"><span class="dot"></span> Sales Voice Agent <small>Hinglish · real-time · trainable</small></div>
-  <div id="providers" class="muted"></div>
-</header>
+<div class="app">
+  <aside class="side">
+    <div class="brand">
+      <div class="mark"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg></div>
+      <div><b>Asha</b><small>IndiaMART voice sales agent</small></div>
+    </div>
+    <nav class="nav">
+      <a href="#/call" data-page="call"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg><span>Live call</span></a>
+      <a href="#/library" data-page="library"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 9.5v5l4-2.5-4-2.5Z"/></svg><span>Call library</span></a>
+      <a href="#/analytics" data-page="analytics"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span>Analytics</span></a>
+      <a href="#/quality" data-page="quality"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 4.5 3.4 8.4 8 9 4.6-.6 8-4.5 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg><span>Agent quality</span></a>
+      <a href="#/control" data-page="control"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg><span>Control tower</span></a>
+    </nav>
+    <div class="foot" id="sideFoot">Loading providers…</div>
+  </aside>
 
-<main>
-  <section class="left">
-    <div class="card controls">
+  <main class="main">
+    <!-- ================= LIVE CALL ================= -->
+    <section class="page" id="page-call">
+      <div class="page-head">
+        <div><h1>Live call</h1><p>Talk to Asha in Hindi, English or Hinglish. Headphones give the cleanest barge-in.</p></div>
+      </div>
       <div class="modes" id="modes">
-        <button data-mode="trainer" class="active">🎯 Trainer<small>AI plays the customer · you sell</small></button>
-        <button data-mode="seller_pitch">💼 Seller pitch<small>AI sells a package</small></button>
-        <button data-mode="buyer_qualification">📦 Buyer qualification<small>AI qualifies an enquiry</small></button>
+        <button class="mode on" data-mode="buyer_qualification"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 8 12 3 3 8l9 5 9-5ZM3 8v8l9 5 9-5V8"/></svg></span><span><b>Buyer qualification</b><small>Asha calls back a buyer and turns the enquiry into a verified lead</small></span></button>
+        <button class="mode" data-mode="seller_pitch"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></span><span><b>Seller pitch</b><small>Asha pitches an IndiaMART package and handles objections</small></span></button>
+        <button class="mode" data-mode="trainer"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg></span><span><b>Sales training</b><small>Asha plays a tough SME seller; you practise the pitch</small></span></button>
       </div>
-      <div class="row">
-        <select id="scenario"></select>
-        <button id="callBtn" class="primary">Start call</button>
-      </div>
-      <p class="muted tip">Use headphones for the cleanest barge-in. Speak Hindi, English or Hinglish.</p>
-      <select id="past" style="margin-top:8px;width:100%"></select>
-    </div>
+      <div class="personas" id="personas"></div>
 
-    <div class="card call">
-      <div class="callhead">
-        <div id="orb" class="orb idle"></div>
-        <div>
-          <div id="title">No call</div>
-          <div id="status" class="muted">idle</div>
+      <div class="call-grid">
+        <div class="card callcard">
+          <div class="callhead">
+            <div class="avatar" id="avatar">A</div>
+            <div><div class="t" id="title">Ready when you are</div><span class="state-pill" id="status">idle</span></div>
+            <div class="timer" id="timer">00:00</div>
+          </div>
+          <div class="stage" id="stage"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <div id="transcript"><div class="empty" id="emptyMsg">Pick a scenario above and start the call. Speak naturally; you can interrupt Asha at any time.</div></div>
+          <div class="partial" id="partial"></div>
+          <div class="callfoot">
+            <span class="muted" id="providers" style="font-size:13px"></span>
+            <button class="btn lg" id="callBtn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2Z"/></svg><span id="callLabel">Start call</span></button>
+          </div>
         </div>
-        <div id="timer" class="muted">00:00</div>
+        <div class="rail">
+          <div class="card"><h3 id="leadTitle">Lead capture <span class="chip" id="sentiment" style="text-transform:none;letter-spacing:0"></span></h3><div id="meters"></div><div id="lead"></div></div>
+          <div class="card"><h3>Latency <span class="muted" id="latSummary" style="text-transform:none;letter-spacing:0;font-weight:500"></span></h3><div id="latency"><div class="muted" style="font-size:14px">Per-turn timings appear after the first reply.</div></div></div>
+          <div class="card"><h3>Events</h3><ul id="events"></ul></div>
+        </div>
       </div>
-      <div id="transcript"></div>
-      <div id="partial" class="partial"></div>
-    </div>
-  </section>
+      <div id="scorecard" class="score-wrap hidden"></div>
+    </section>
 
-  <section class="right">
-    <div class="card">
-      <h3>Live state <span id="sentiment" class="pill"></span></h3>
-      <div id="meters"></div>
-      <pre id="slots">{}</pre>
-    </div>
-    <div class="card">
-      <h3>Latency <span class="muted" id="latSummary"></span></h3>
-      <div id="latency"></div>
-    </div>
-    <div class="card">
-      <h3>Events</h3>
-      <ul id="events"></ul>
-    </div>
-  </section>
-</main>
+    <!-- ================= LIBRARY ================= -->
+    <section class="page hidden" id="page-library">
+      <div class="page-head">
+        <div><h1>Call library</h1><p>Every call is recorded, transcribed, PII-redacted, scored and audited.</p></div>
+        <a class="btn ghost" href="/api/leads.csv">Export leads (CSV)</a>
+      </div>
+      <div class="tabs" id="libTabs"></div>
+      <div class="lib-grid" id="libGrid"></div>
+    </section>
 
-<section id="scorecard" class="card hidden"></section>
+    <!-- ================= CALL DETAIL ================= -->
+    <section class="page hidden" id="page-detail"></section>
 
+    <!-- ================= ANALYTICS ================= -->
+    <section class="page hidden" id="page-analytics">
+      <div class="page-head">
+        <div><h1>Analytics</h1><p>How the agent is performing across every recorded call.</p></div>
+        <a class="btn ghost" href="/api/leads.csv">Export leads (CSV)</a>
+      </div>
+      <div class="kpis" id="kpis"></div>
+      <div class="two">
+        <div class="card"><h3>Calls per day</h3><div id="chartDays"></div></div>
+        <div class="card"><h3>QA score, last 20 calls</h3><div id="chartScores"></div></div>
+      </div>
+      <div class="card" style="margin-top:16px"><h3>Calls by campaign</h3><div id="chartModes"></div></div>
+    </section>
+
+    <!-- ================= QUALITY ================= -->
+    <section class="page hidden" id="page-quality">
+      <div class="page-head">
+        <div><h1>Agent quality</h1><p id="qSub">Measured on simulated IndiaMART buyers with known requirements, through the same code path as live calls.</p></div>
+      </div>
+      <div class="kpis" id="qKpis"></div>
+      <div class="card"><h3>Lead qualification by buyer behaviour</h3><div id="chartTraits"></div>
+        <p class="muted" style="font-size:13px;margin:6px 0 0">Each simulated buyer behaves in specific ways (Hindi number words, changing products, demanding a human…).
+        This shows where the agent is strong and where to improve next.</p></div>
+    </section>
+
+    <!-- ================= CONTROL TOWER ================= -->
+    <section class="page hidden" id="page-control">
+      <div class="page-head"><div><h1>Control tower</h1><p>Live provider health, active configuration and compliance policy.</p></div></div>
+      <div class="two">
+        <div class="card"><h3>Providers</h3><div id="ctProviders"></div></div>
+        <div class="card"><h3>Compliance</h3><div id="ctCompliance"></div></div>
+      </div>
+      <div class="card" style="margin-top:16px"><h3>Turn-taking</h3><div id="ctTurn"></div></div>
+    </section>
+  </main>
+</div>
+<div class="tip" id="tip"></div>
 <script src="/static/app.js"></script>
 </body>
 </html>

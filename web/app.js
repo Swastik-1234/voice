@@ -1,43 +1,60 @@
-// Browser side of the call: mic -> 16 kHz PCM16 over WebSocket, agent PCM16 24 kHz -> speakers.
-// Echo cancellation / noise suppression come from the browser's WebRTC audio stack (getUserMedia constraints).
+// Asha voice console: live call (mic -> 16 kHz PCM16 over WebSocket, agent PCM16 24 kHz -> speakers),
+// call library, analytics, quality and control tower. Echo cancellation / noise suppression come from the
+// browser's WebRTC audio stack (getUserMedia constraints).
 
 const $ = (id) => document.getElementById(id);
-let mode = "trainer", modes = {}, ws = null, micCtx = null, micStream = null, playCtx = null;
-let playHead = 0, sources = [], callStart = 0, timerId = null, latencies = [];
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const pct = (x) => x == null ? "–" : Math.round(x * 100) + "%";
+const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+let mode = "buyer_qualification", scenario = null, modes = {}, ws = null, micCtx = null, micStream = null, playCtx = null;
+let playHead = 0, sources = [], callStart = 0, timerId = null, latencies = [], libFilter = "all", libCache = [];
 
-// ---------------------------------------------------------------- setup
+// ================================================================= router
+const PAGES = ["call", "library", "detail", "analytics", "quality", "control"];
+function route() {
+  const [, page = "call", id] = location.hash.split("/");
+  const p = PAGES.includes(page) ? page : "call";
+  PAGES.forEach(x => $("page-" + x).classList.toggle("hidden", x !== (p === "call" && id ? "detail" : p)));
+  document.querySelectorAll(".nav a").forEach(a => a.classList.toggle("on", a.dataset.page === (p === "detail" ? "library" : p)));
+  if (p === "call" && id) return showDetail(id);
+  ({ library: loadLibrary, analytics: loadAnalytics, quality: loadQuality, control: loadControl }[p] || (() => {}))();
+}
+window.addEventListener("hashchange", route);
+
+// ================================================================= setup
 fetch("/api/modes").then(r => r.json()).then(d => {
   modes = d.modes;
-  $("providers").textContent = `STT ${d.providers.stt} · LLM ${d.providers.llm} · TTS ${d.providers.tts}`;
-  fillScenarios();
+  $("providers").textContent = `${d.providers.stt} · ${d.providers.llm.split(":").pop()} · ${d.providers.tts_effective || d.providers.tts}`;
+  fillPersonas();
 });
-document.querySelectorAll("#modes button").forEach(b => b.onclick = () => {
+fetch("/api/control").then(r => r.json()).then(c => {
+  const st = Object.values(c.provider_status || {});
+  const degraded = st.some(s => s !== "ok" && s !== "on-device");
+  $("sideFoot").innerHTML = `<span class="chip ${degraded ? "warn" : "good"}">${degraded ? "Degraded: fallbacks active" : "All providers healthy"}</span>`;
+});
+document.querySelectorAll("#modes .mode").forEach(b => b.onclick = () => {
   if (ws) return;
-  document.querySelectorAll("#modes button").forEach(x => x.classList.remove("active"));
-  b.classList.add("active"); mode = b.dataset.mode; fillScenarios();
+  document.querySelectorAll("#modes .mode").forEach(x => x.classList.remove("on"));
+  b.classList.add("on"); mode = b.dataset.mode; fillPersonas(); renderLead({});
 });
-function fillScenarios() {
-  $("scenario").innerHTML = (modes[mode] || []).map(s => `<option value="${s.id}">${s.label}</option>`).join("");
+function fillPersonas() {
+  const list = modes[mode] || [];
+  scenario = list[0] && list[0].id;
+  $("personas").innerHTML = list.map((s, i) => {
+    const [name, ...rest] = s.label.split(" · ");
+    return `<button class="persona ${i ? "" : "on"}" data-id="${esc(s.id)}"><b>${esc(name)}</b>${esc(rest.join(" · "))}</button>`;
+  }).join("");
+  document.querySelectorAll("#personas .persona").forEach(b => b.onclick = () => {
+    if (ws) return;
+    document.querySelectorAll("#personas .persona").forEach(x => x.classList.remove("on"));
+    b.classList.add("on"); scenario = b.dataset.id;
+  });
+  $("leadTitle").firstChild.textContent = mode === "trainer" ? "Customer mood " : mode === "seller_pitch" ? "Deal notes " : "Lead capture ";
+  renderLead({});
 }
 $("callBtn").onclick = () => ws ? endCall() : startCall();
 
-// ---------------------------------------------------------------- past calls
-async function loadPast() {
-  const calls = await fetch("/api/calls").then(r => r.json());
-  $("past").innerHTML = `<option value="">Past calls (${calls.length})…</option>` +
-    calls.map(c => `<option value="${c.call_id}">${c.call_id} · ${c.title} · ${Math.round(c.duration_s)}s</option>`).join("");
-}
-$("past").onchange = async (e) => {
-  if (!e.target.value) return;
-  const d = await fetch(`/api/calls/${e.target.value}`).then(r => r.json());
-  resetUI();
-  d.call.transcript.forEach(t => addMsg(t.role, t.text, t.role === "user" ? "caller" : (t.interrupted ? "AI · interrupted" : "AI"), t.interrupted));
-  renderSlots(d.call.slots);
-  if (d.scorecard) { renderScorecard(d.scorecard); if (d.scorecard.audit) renderAudit(d.scorecard.audit); }
-};
-loadPast();
-
-// ---------------------------------------------------------------- mic capture (AudioWorklet)
+// ================================================================= mic capture (AudioWorklet)
 const WORKLET = `
 class Mic extends AudioWorkletProcessor {
   constructor() { super(); this.buf = new Int16Array(512); this.n = 0; }
@@ -59,13 +76,12 @@ async function startMic() {
   });
   micCtx = new AudioContext({ sampleRate: 16000 });          // browser resamples the mic for us
   await micCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" })));
-  const src = micCtx.createMediaStreamSource(micStream);
   const node = new AudioWorkletNode(micCtx, "mic");
   node.port.onmessage = (e) => { if (ws && ws.readyState === 1) ws.send(e.data); };
-  src.connect(node);
+  micCtx.createMediaStreamSource(micStream).connect(node);
 }
 
-// ---------------------------------------------------------------- playback (interruptible)
+// ================================================================= playback (interruptible)
 function playPcm(buf) {
   const i16 = new Int16Array(buf), f32 = new Float32Array(i16.length);
   for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 32768;
@@ -80,154 +96,277 @@ function clearPlayback() {           // barge-in: drop everything queued, instan
   sources.forEach(s => { try { s.stop(); } catch (_) {} }); sources = []; playHead = 0;
 }
 
-// ---------------------------------------------------------------- call lifecycle
+// ================================================================= call lifecycle
 async function startCall() {
-  resetUI();
+  resetCall();
   playCtx = new AudioContext();
   ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
   ws.binaryType = "arraybuffer";
-  ws.onopen = async () => {
-    ws.send(JSON.stringify({ type: "start", mode, scenario: $("scenario").value }));
-    await startMic();
-  };
+  ws.onopen = async () => { ws.send(JSON.stringify({ type: "start", mode, scenario })); await startMic(); };
   ws.onmessage = (e) => typeof e.data === "string" ? onEvent(JSON.parse(e.data)) : playPcm(e.data);
-  ws.onclose = () => { stopLocal(); };
-  $("callBtn").textContent = "End call"; $("callBtn").classList.add("end");
-  callStart = Date.now(); timerId = setInterval(tick, 500);
+  ws.onclose = () => stopLocal();
+  $("callLabel").textContent = "End call"; $("callBtn").classList.add("danger");
+  callStart = Date.now(); timerId = setInterval(() => $("timer").textContent = mmss((Date.now() - callStart) / 1000), 500);
 }
 function endCall() {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "end" }));
-  stopMic(); clearPlayback();
-  $("status").textContent = "analysing call…"; setOrb("thinking");
-  $("callBtn").disabled = true;
+  stopMic(); clearPlayback(); setState("thinking", "analysing call…"); $("callBtn").disabled = true;
 }
-function stopMic() {
-  if (micStream) micStream.getTracks().forEach(t => t.stop());
-  if (micCtx) micCtx.close(); micStream = micCtx = null;
-}
+function stopMic() { if (micStream) micStream.getTracks().forEach(t => t.stop()); if (micCtx) micCtx.close(); micStream = micCtx = null; }
 function stopLocal() {
   stopMic(); clearInterval(timerId); ws = null;
-  $("callBtn").textContent = "Start call"; $("callBtn").classList.remove("end"); $("callBtn").disabled = false;
-  setOrb("idle"); if ($("status").textContent.startsWith("analysing")) $("status").textContent = "call ended";
+  $("callLabel").textContent = "Start call"; $("callBtn").classList.remove("danger"); $("callBtn").disabled = false;
+  setState("idle", $("status").textContent.startsWith("analys") || $("status").textContent.startsWith("audit") ? "call ended" : $("status").textContent);
 }
-function tick() {
-  const s = Math.floor((Date.now() - callStart) / 1000);
-  $("timer").textContent = `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
-}
+function setState(s, label) { $("stage").className = "stage " + s; $("status").className = "state-pill " + s; $("status").textContent = label || s; }
 
-// ---------------------------------------------------------------- server events
+// ================================================================= server events
 function onEvent(m) {
   switch (m.type) {
-    case "ready": $("title").textContent = m.title; renderSlots(m.slots); break;
-    case "state": setOrb(m.state); $("status").textContent = m.state; break;
+    case "ready": $("title").textContent = m.title; $("avatar").textContent = (m.title.match(/[A-Z]/g) || ["A"])[0]; renderLead(m.slots); break;
+    case "state": setState(m.state); break;
     case "user_partial": $("partial").textContent = m.text; break;
-    case "user_final": $("partial").textContent = ""; addMsg("user", m.text, `you · asr ${m.confidence}`); break;
-    case "agent_text": if (m.text) addMsg("assistant", m.text, m.interrupted ? "AI · interrupted" : "AI", m.interrupted); break;
+    case "user_final": $("partial").textContent = ""; addMsg("user", m.text, `${mode === "trainer" ? "you (rep)" : "caller"} · asr ${m.confidence}`); break;
+    case "agent_text": if (m.text) addMsg("assistant", m.text, m.interrupted ? "Asha · interrupted" : (mode === "trainer" ? "customer (AI)" : "Asha"), m.interrupted); break;
     case "clear": clearPlayback(); break;
-    case "user_retract": {   // turn was committed too early and merged back: remove its bubble
-      const u = [...document.querySelectorAll("#transcript .msg.user")].pop(); if (u) u.remove(); break; }
-    case "slots": renderSlots(m.slots); if (m.sentiment) $("sentiment").textContent = m.sentiment; break;
+    case "user_retract": { const u = [...document.querySelectorAll("#transcript .msg.user")].pop(); if (u) u.remove(); break; }
+    case "slots": renderLead(m.slots); if (m.sentiment) $("sentiment").textContent = m.sentiment; break;
     case "metrics": addLatency(m); break;
     case "event": addEvent(m); break;
     case "agent_hangup": setTimeout(endCall, 400); break;
-    case "scorecard": renderScorecard(m); $("status").textContent = "auditing lead…"; break;
-    case "audit": renderAudit(m); ws && ws.close(); loadPast(); break;
+    case "scorecard": $("scorecard").innerHTML = scorecardHTML(m); $("scorecard").classList.remove("hidden"); setState("thinking", "auditing lead…");
+      $("scorecard").scrollIntoView({ behavior: "smooth" }); break;
+    case "audit": $("scorecard").insertAdjacentHTML("beforeend", auditHTML(m)); setState("idle", "call ended"); ws && ws.close(); break;
   }
 }
-function setOrb(s) { $("orb").className = "orb " + s; }
-function addMsg(role, text, who, interrupted) {
+function addMsg(role, text, who, interrupted, ts) {
+  $("emptyMsg") && $("emptyMsg").remove();
   const d = document.createElement("div");
   d.className = `msg ${role}${interrupted ? " interrupted" : ""}`;
-  d.innerHTML = `<span class="who">${who}</span>${esc(text)}`;
+  d.innerHTML = `<span class="who">${ts != null ? `<span class="ts">${mmss(ts)}</span>` : ""}${esc(who)}</span>${esc(text)}`;
   $("transcript").appendChild(d); $("transcript").scrollTop = 1e9;
 }
 function addEvent(e) {
   const li = document.createElement("li");
-  li.textContent = `${e.t.toFixed(1)}s · ${e.kind.replace(/_/g, " ")}${e.detail ? " · " + e.detail : ""}`;
+  li.innerHTML = `<span class="ts">${e.t.toFixed(1)}s</span>${esc(e.kind.replace(/_/g, " "))}${e.detail ? ` <span class="muted">· ${esc(String(e.detail).slice(0, 60))}</span>` : ""}`;
   $("events").prepend(li);
 }
-function renderSlots(s) {
-  if (!s) return;
-  if ("interest" in s) {
-    $("meters").innerHTML = ["interest", "patience"].map(k =>
-      `<div class="meter"><label><span>${k}</span><span>${s[k]}</span></label><div class="bar"><div class="fill" style="width:${s[k]}%"></div></div></div>`).join("");
+const FIELDS = {
+  buyer_qualification: [["product", "Product"], ["specs", "Specs"], ["quantity", "Quantity"], ["city", "City"], ["timeline", "Timeline"], ["purpose", "Purpose"]],
+  seller_pitch: [["products", "Sells"], ["current_lead_sources", "Lead sources"], ["monthly_enquiries", "Enquiries/mo"], ["pain_points", "Pain points"],
+                 ["recommended_package", "Package"], ["objections_raised", "Objections"], ["next_step", "Next step"]],
+};
+function fmtVal(v) {
+  if (v == null || v === "" || (Array.isArray(v) && !v.length) || (typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length)) return null;
+  if (Array.isArray(v)) return v.join(", ");
+  if (typeof v === "object" && "value" in v) return v.value == null ? null : `${Number(v.value).toLocaleString("en-IN")} ${v.unit || ""}`;
+  if (typeof v === "object") return Object.values(v).join(", ");
+  return String(v);
+}
+function renderLead(s) {
+  s = s || {};
+  if (mode === "trainer") {
+    const m = ["interest", "patience"].map(k => `<div class="meter"><label><span>${k}</span><span>${s[k] ?? "–"}</span></label><div class="bar"><div class="fill" style="width:${s[k] || 0}%"></div></div></div>`).join("");
+    const chk = [["hidden_objection_uncovered", "Hidden objection"], ["budget_uncovered", "Real budget"], ["real_need_uncovered", "Real need"]]
+      .map(([k, l]) => `<div class="field"><span class="k">${l}</span><span class="v ${s[k] ? "" : "none"}">${s[k] ? "uncovered" : "not yet"}</span><span>${s[k] ? '<span class="chip good">✓</span>' : ""}</span></div>`).join("");
+    $("meters").innerHTML = m; $("lead").innerHTML = chk; return;
   }
-  $("slots").textContent = JSON.stringify(s, null, 2);
+  $("meters").innerHTML = "";
+  $("lead").innerHTML = (FIELDS[mode] || []).map(([k, l]) => {
+    const v = fmtVal(s[k]);
+    const ok = (k === "quantity" && s.confirmed_quantity) || (k === "product" && s.confirmed_product);
+    return `<div class="field"><span class="k">${l}</span><span class="v ${v ? "" : "none"}">${esc(v || "—")}</span><span>${ok ? '<span class="chip good">✓ confirmed</span>' : ""}</span></div>`;
+  }).join("");
 }
 function addLatency(m) {
   if (!m.overlap) latencies.push(m.voice_to_voice_ms);
   const max = Math.max(1500, m.voice_to_voice_ms);
-  const rows = [["endpoint", m.endpoint_ms], ["llm ttft", m.llm_ttft_ms], ["tts ttfb", m.tts_ttfb_ms], ["voice→voice", m.voice_to_voice_ms]];
-  $("latency").innerHTML = `<div class="muted">turn ${m.turn}</div>` + rows.map(([k, v]) =>
-    `<div class="lat"><span>${k}</span><div class="bar" style="width:${Math.min(100, (v / max) * 100)}%"></div><span>${v} ms</span></div>`).join("");
-  const sorted = [...latencies].sort((a, b) => a - b);
-  $("latSummary").textContent = `p50 ${sorted[Math.floor(sorted.length / 2)]} ms · ${latencies.length} turns`;
+  const rows = [["Endpoint", m.endpoint_ms], ["LLM first token", m.llm_ttft_ms], ["TTS first audio", m.tts_ttfb_ms], ["Voice → voice", m.voice_to_voice_ms]];
+  $("latency").innerHTML = rows.map(([k, v]) => `<div class="lat"><span>${k}</span><div class="track"><div class="bar" style="width:${Math.min(100, (v / max) * 100)}%"></div></div><span>${v} ms</span></div>`).join("");
+  const s = [...latencies].sort((a, b) => a - b);
+  $("latSummary").textContent = s.length ? `· p50 ${s[Math.floor(s.length / 2)]} ms` : "";
 }
-function resetUI() {
-  $("transcript").innerHTML = ""; $("events").innerHTML = ""; $("latency").innerHTML = ""; $("meters").innerHTML = "";
-  $("slots").textContent = "{}"; $("sentiment").textContent = ""; $("latSummary").textContent = "";
-  $("scorecard").classList.add("hidden"); latencies = [];
+function resetCall() {
+  $("transcript").innerHTML = ""; $("events").innerHTML = ""; $("partial").textContent = ""; $("sentiment").textContent = "";
+  $("latency").innerHTML = '<div class="muted" style="font-size:14px">Per-turn timings appear after the first reply.</div>';
+  $("latSummary").textContent = ""; $("scorecard").classList.add("hidden"); latencies = []; renderLead({});
 }
 
-// ---------------------------------------------------------------- scorecard
-function renderScorecard(c) {
-  const j = c.judge || {}, sp = c.speech || {};
-  const stars = (n) => "★".repeat(n) + "☆".repeat(5 - n);
-  const crit = Object.entries(j.scores || {}).map(([k, v]) => `
-    <div class="crit"><div class="head"><span>${k.replace(/_/g, " ")}</span><span class="stars">${stars(v.score || 0)}</span></div>
-    <q>${esc(v.evidence || "")}</q><div>${esc(v.comment || "")}</div></div>`).join("");
-  const pct = (x) => x != null ? Math.round(x * 100) + "%" : "–";
-  let tiles;
-  if (c.mode === "trainer") {            // the HUMAN is being coached
-    tiles = [
-      ["Your talk ratio", pct(sp.human_talk_ratio)], ["Pace", sp.human_wpm ? sp.human_wpm + " wpm" : "–"],
-      ["Questions asked", sp.human_questions], ["Filler words", sp.filler_count],
-      ["Longest monologue", sp.longest_monologue_s + " s"], ["You interrupted", sp.barge_ins],
-    ];
-  } else {                               // the AI agent is being audited
-    const s = c.slots || {};
-    const fields = c.mode === "buyer_qualification" ? ["product", "quantity", "city", "timeline", "purpose"]
-                                                     : ["products", "pain_points", "recommended_package", "next_step"];
-    const got = fields.filter(f => s[f] && !(Array.isArray(s[f]) && !s[f].length)).length;
-    tiles = [
-      ["Lead fields captured", `${got}/${fields.length}`],
-      ...(c.mode === "buyer_qualification" ? [["Quantity read back", s.confirmed_quantity ? "✅ yes" : "❌ no"]] : []),
-      ["Agent talk share", sp.human_talk_ratio != null ? pct(1 - sp.human_talk_ratio) : "–"],
-      ["Agent latency p50", sp.agent_latency_p50_ms ? sp.agent_latency_p50_ms + " ms" : "–"],
-      ["Agent latency p95", sp.agent_latency_p95_ms ? sp.agent_latency_p95_ms + " ms" : "–"],
-      ["Caller interrupted agent", sp.barge_ins], ["Turns", sp.turns],
-    ];
-  }
-  tiles = tiles.map(([k, v]) => `<div class="tile"><span class="muted">${k}</span><b>${v ?? "–"}</b></div>`).join("");
-  const imp = (j.improvements || []).map(i => `<li><b>${esc(i.at || "")}</b> instead of “${esc(i.instead_of || "")}” → try “${esc(i.try || "")}”</li>`).join("");
-  const hr = c.hidden_reveal ? `<h3>What ${esc(c.hidden_reveal.persona)} was hiding</h3><div class="reveal">
-      <div><b>Budget:</b> ₹${(c.hidden_reveal.true_budget_inr || 0).toLocaleString("en-IN")} ${c.hidden_reveal.uncovered.budget_uncovered ? "✅ uncovered" : "❌ missed"}</div>
-      <div><b>Hidden objection:</b> ${esc(c.hidden_reveal.hidden_objection)} ${c.hidden_reveal.uncovered.hidden_objection_uncovered ? "✅" : "❌"}</div>
-      <div><b>Real need:</b> ${esc(c.hidden_reveal.real_need)} ${c.hidden_reveal.uncovered.real_need_uncovered ? "✅" : "❌"}</div>
-      <div><b>Would buy if:</b> ${esc(c.hidden_reveal.buys_if)}</div></div>` : "";
-  $("scorecard").innerHTML = `
-    <h3>Scorecard · ${esc(c.mode)} · ${esc(c.call_id)}</h3>
-    ${j.error ? `<p>Judge error: ${esc(j.error)}</p>` : ""}
-    <div style="display:flex;gap:20px;align-items:center;flex-wrap:wrap"><div class="big">${j.overall ?? "–"}<small class="muted">/100</small></div>
-      <div><div><b>Outcome:</b> ${esc(j.outcome || "–")}</div><div class="muted">${esc(j.summary || "")}</div></div></div>
-    <div class="tiles">${tiles}</div>${hr}
-    <h3 style="margin-top:14px">Rubric</h3>${crit}
-    ${imp ? `<h3 style="margin-top:14px">Say this instead</h3><ul>${imp}</ul>` : ""}`;
-  $("scorecard").classList.remove("hidden");
-  $("scorecard").scrollIntoView({ behavior: "smooth" });
-  $("status").textContent = "call ended";
+// ================================================================= scorecard, audit, follow-up
+function donut(score) {
+  const v = Math.max(0, Math.min(100, score || 0)), r = 38, c = 2 * Math.PI * r;
+  return `<svg class="donut" viewBox="0 0 92 92" role="img" aria-label="QA score ${v} of 100"><circle cx="46" cy="46" r="${r}" fill="none" stroke="var(--line)" stroke-width="8"/>
+    <circle cx="46" cy="46" r="${r}" fill="none" stroke="var(--primary)" stroke-width="8" stroke-linecap="round" stroke-dasharray="${c * v / 100} ${c}" transform="rotate(-90 46 46)"/>
+    <text x="46" y="51" text-anchor="middle" font-size="22" font-weight="600" fill="var(--ink)">${score ?? "–"}</text></svg>`;
 }
-function renderAudit(a) {
-  const badge = { verified: "✅ verified", needs_review: "⚠️ needs review", no_quantity_to_verify: "– nothing to verify" }[a.verdict] || a.verdict;
+function scorecardHTML(c) {
+  const j = c.judge || {}, sp = c.speech || {}, s = c.slots || {};
+  let tiles;
+  if (c.mode === "trainer") {
+    tiles = [["Your talk ratio", pct(sp.human_talk_ratio)], ["Pace", sp.human_wpm ? sp.human_wpm + " wpm" : "–"], ["Questions asked", sp.human_questions],
+             ["Filler words", sp.filler_count], ["Longest monologue", (sp.longest_monologue_s ?? "–") + " s"], ["You interrupted", sp.barge_ins]];
+  } else {
+    const f = (FIELDS[c.mode] || []).map(x => x[0]); const got = f.filter(k => fmtVal(s[k])).length;
+    tiles = [["Lead fields captured", `${got}/${f.length}`], ...(c.mode === "buyer_qualification" ? [["Quantity read back", s.confirmed_quantity ? "✓ yes" : "✗ no"]] : []),
+             ["Agent latency p50", sp.agent_latency_p50_ms ? sp.agent_latency_p50_ms + " ms" : "–"], ["Agent talk share", sp.human_talk_ratio != null ? pct(1 - sp.human_talk_ratio) : "–"],
+             ["Caller interruptions", sp.barge_ins], ["Turns", sp.turns]];
+  }
+  const crit = Object.entries(j.scores || {}).map(([k, v]) => `<div class="crit"><div class="head"><span>${esc(k.replace(/_/g, " "))}</span>
+      <span class="dots" aria-label="${v.score} of 5">${[1, 2, 3, 4, 5].map(i => `<i class="${i <= (v.score || 0) ? "on" : ""}"></i>`).join("")}</span></div>
+      <q>${esc(v.evidence || "")}</q><div style="font-size:14px">${esc(v.comment || "")}</div></div>`).join("");
+  const imp = (j.improvements || []).map(i => `<li><b>${esc(i.at || "")}</b> instead of “${esc(i.instead_of || "")}” → try “${esc(i.try || "")}”</li>`).join("");
+  const hr = c.hidden_reveal ? `<div class="card"><h3>What ${esc(c.hidden_reveal.persona)} was hiding</h3><div class="reveal">
+      <div><b>Budget:</b> ₹${(c.hidden_reveal.true_budget_inr || 0).toLocaleString("en-IN")} ${c.hidden_reveal.uncovered.budget_uncovered ? '<span class="chip good">uncovered</span>' : '<span class="chip bad">missed</span>'}</div>
+      <div><b>Hidden objection:</b> ${esc(c.hidden_reveal.hidden_objection)} ${c.hidden_reveal.uncovered.hidden_objection_uncovered ? '<span class="chip good">uncovered</span>' : '<span class="chip bad">missed</span>'}</div>
+      <div><b>Real need:</b> ${esc(c.hidden_reveal.real_need)} ${c.hidden_reveal.uncovered.real_need_uncovered ? '<span class="chip good">uncovered</span>' : '<span class="chip bad">missed</span>'}</div>
+      <div><b>Would buy if:</b> ${esc(c.hidden_reveal.buys_if)}</div></div></div>` : "";
+  const fu = c.followup ? `<div class="card"><h3>WhatsApp follow-up ${c.followup.ready_to_send ? '<span class="chip good" style="text-transform:none;letter-spacing:0">ready to send</span>' : '<span class="chip warn" style="text-transform:none;letter-spacing:0">incomplete lead</span>'}</h3>
+      <div class="wa">${esc(c.followup.text)}</div><p class="muted" style="font-size:12px;margin:8px 0 0">Drafted from the structured lead, not by the LLM, so it can't invent details. Sending needs a WhatsApp Business API account.</p></div>` : "";
+  return `<div class="card"><div class="score-top">${donut(j.overall)}<div style="flex:1;min-width:240px">
+      <div class="label">QA scorecard · ${esc(c.mode.replace(/_/g, " "))}</div>
+      <div style="font-size:18px;font-weight:600;margin:2px 0">${esc((j.outcome || "–").replace(/_/g, " "))}</div>
+      <div class="muted" style="font-size:14px">${esc(j.summary || j.error || "")}</div></div></div>
+      <div class="tiles" style="margin-top:14px">${tiles.map(([k, v]) => `<div class="tile"><span>${k}</span><b>${v ?? "–"}</b></div>`).join("")}</div></div>
+    ${hr}<div class="two"><div class="card"><h3>Rubric with evidence</h3>${crit || '<div class="muted">No rubric (judge unavailable).</div>'}</div>
+    <div style="display:grid;gap:16px;align-content:start">${imp ? `<div class="card"><h3>Say this instead</h3><ul class="clean">${imp}</ul></div>` : ""}${fu}</div></div>`;
+}
+function auditHTML(a) {
+  const badge = { verified: '<span class="chip good">✓ verified</span>', needs_review: '<span class="chip warn">⚠ needs review</span>',
+                  no_quantity_to_verify: '<span class="chip">nothing to verify</span>' }[a.verdict] || esc(a.verdict);
   const lq = a.lead_quantity && a.lead_quantity.value != null ? `${a.lead_quantity.value} ${a.lead_quantity.unit || ""}` : "–";
   const flags = (a.flags || []).map(f => f.kind === "lead_quantity_unverified"
-      ? `<li>Lead quantity <b>${esc(lq)}</b> not heard by the auditor (heard: ${esc((f.audit_heard || []).join(", ") || "none")})</li>`
-      : `<li>[${f.t}s] live heard “${esc(f.live)}” but auditor heard “${esc(f.audit)}”</li>`).join("");
-  const html = `<h3 style="margin-top:16px">Post-call audit · ${esc(a.auditor)}</h3>
-    <div class="reveal"><div><b>${badge}</b> · lead quantity ${esc(lq)}</div>
-    ${flags ? `<ul>${flags}</ul>` : `<div class="muted">The independent re-transcription agrees with what the agent captured.</div>`}</div>`;
-  $("scorecard").insertAdjacentHTML("beforeend", html);
-  $("scorecard").classList.remove("hidden");
-  $("status").textContent = "call ended";
+    ? `<li>Lead quantity <b>${esc(lq)}</b> was not heard by the auditor (it heard: ${esc((f.audit_heard || []).join(", ") || "none")})</li>`
+    : `<li><span class="ts">${f.t}s</span>live: “${esc(f.live)}” · auditor: “${esc(f.audit)}”</li>`).join("");
+  return `<div class="card"><h3>Post-call audit <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:500">second model: ${esc(a.auditor)}</span></h3>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">${badge}<span>Lead quantity <b>${esc(lq)}</b></span></div>
+    ${flags ? `<ul class="clean">${flags}</ul>` : `<p class="muted" style="margin:8px 0 0;font-size:14px">An independent re-transcription of the recording agrees with what the agent captured.</p>`}</div>`;
 }
-function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+// ================================================================= library
+const AUDIT_CHIP = { verified: '<span class="chip good">✓ audited</span>', needs_review: '<span class="chip warn">⚠ review</span>' };
+async function loadLibrary() {
+  libCache = await fetch("/api/calls").then(r => r.json());
+  const tabs = [["all", "All"], ["buyer_qualification", "Buyer qualification"], ["seller_pitch", "Seller pitch"], ["trainer", "Sales training"]];
+  $("libTabs").innerHTML = tabs.map(([k, l]) => `<button data-f="${k}" class="${libFilter === k ? "on" : ""}">${l} <span class="muted">${k === "all" ? libCache.length : libCache.filter(c => c.mode === k).length}</span></button>`).join("");
+  document.querySelectorAll("#libTabs button").forEach(b => b.onclick = () => { libFilter = b.dataset.f; loadLibrary(); });
+  const rows = libCache.filter(c => libFilter === "all" || c.mode === libFilter);
+  $("libGrid").innerHTML = rows.length ? rows.map(c => `<div class="card lcard">
+      <div class="row" style="justify-content:space-between"><span class="label">${esc(c.industry)}</span>${c.score != null ? `<span class="chip violet">QA ${c.score}</span>` : ""}</div>
+      <div class="title">${esc(c.mode_label)}${c.who ? ` · ${esc(c.who)}` : ""}</div>
+      <div class="row">${c.languages.map(l => `<span class="chip">${esc(l)}</span>`).join("")}${AUDIT_CHIP[c.audit] || ""}${c.qualified ? '<span class="chip good">qualified</span>' : ""}${c.handoff ? '<span class="chip">handoff</span>' : ""}</div>
+      <div class="lead">${esc(c.lead || (c.outcome ? c.outcome.replace(/_/g, " ") : ""))}</div>
+      ${c.has_audio ? `<audio controls preload="none" src="/api/calls/${c.call_id}/audio"></audio>` : ""}
+      <div class="foot"><span>${new Date(c.created_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })} · ${mmss(c.duration_s || 0)}</span>
+        <a href="#/call/${c.call_id}">Open →</a></div></div>`).join("")
+    : '<div class="muted">No calls yet. Start one from Live call.</div>';
+}
+
+async function showDetail(id) {
+  const d = await fetch(`/api/calls/${id}`).then(r => r.json()).catch(() => null);
+  if (!d) { $("page-detail").innerHTML = '<p class="muted">Call not found.</p>'; return; }
+  const c = d.call, card = d.scorecard;
+  const tr = c.transcript.map(t => `<div class="msg ${t.role}${t.interrupted ? " interrupted" : ""}"><span class="who"><span class="ts">${mmss(t.t_start)}</span>${t.role === "user" ? "caller" : "Asha"}</span>${esc(t.text)}</div>`).join("");
+  const prevMode = mode; mode = c.mode;
+  const leadHtml = (FIELDS[c.mode] || []).map(([k, l]) => { const v = fmtVal((c.slots || {})[k]);
+    return `<div class="field"><span class="k">${l}</span><span class="v ${v ? "" : "none"}">${esc(v || "—")}</span><span></span></div>`; }).join("");
+  mode = prevMode;
+  $("page-detail").innerHTML = `<div class="page-head"><div><a href="#/library">← Call library</a><h1 style="margin-top:6px">${esc(c.title)}</h1>
+      <p>${esc(c.call_id)} · ${mmss(c.duration_s)} · ${esc((c.providers || {}).llm || "")}${(c.pii_redacted || []).length ? ` · PII redacted: ${esc(c.pii_redacted.join(", "))}` : ""}</p></div></div>
+    <div class="call-grid"><div class="card callcard"><div style="padding:14px 18px;border-bottom:1px solid var(--line)"><audio controls preload="none" style="width:100%" src="/api/calls/${c.call_id}/audio"></audio></div>
+      <div id="dtranscript" style="max-height:520px;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:16px 18px">${tr}</div></div>
+      <div class="rail">${leadHtml ? `<div class="card"><h3>Captured lead</h3>${leadHtml}</div>` : ""}${card && card.audit ? auditHTML(card.audit) : ""}</div></div>
+    <div class="score-wrap">${card ? scorecardHTML(card) : '<div class="card muted">No scorecard for this call.</div>'}</div>`;
+}
+
+// ================================================================= charts (single-series SVG, hover tooltips)
+const tip = $("tip");
+function bindTips(root) {
+  root.querySelectorAll("[data-tip]").forEach(el => {
+    el.addEventListener("mousemove", e => { tip.textContent = el.dataset.tip; tip.style.opacity = 1; tip.style.left = e.clientX + 12 + "px"; tip.style.top = e.clientY - 30 + "px"; });
+    el.addEventListener("mouseleave", () => tip.style.opacity = 0);
+  });
+}
+function barChart(el, data, { fmt = v => v, max } = {}) {          // data: [[label, value]]
+  if (!data.length) { el.innerHTML = '<div class="muted">No data yet.</div>'; return; }
+  const W = 560, H = 220, L = 30, B = 26, T = 18, w = Math.min((W - L) / data.length, 120), top = max || Math.max(...data.map(d => d[1]), 1);
+  const ticks = [0, .5, 1].map(f => top * f);
+  el.innerHTML = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img"><g class="grid">${ticks.map(t => { const y = H - B - (H - B - T) * t / top;
+      return `<line x1="${L}" x2="${W}" y1="${y}" y2="${y}"/><text x="${L - 6}" y="${y + 4}" text-anchor="end">${fmt(Math.round(t * 10) / 10)}</text>`; }).join("")}</g>
+    ${data.map(([l, v], i) => { const h = (H - B - T) * v / top, x = L + i * w + w * .2, bw = w * .6;
+      return `<g data-tip="${esc(l)}: ${esc(fmt(v))}"><rect x="${L + i * w}" y="${T}" width="${w}" height="${H - B - T}" fill="transparent"/>
+        <path d="M${x},${H - B} v${-Math.max(h - 4, 0)} q0,-4 4,-4 h${bw - 8} q4,0 4,4 v${Math.max(h - 4, 0)} z" fill="var(--primary)"/>
+        ${data.length <= 8 ? `<text class="val" x="${x + bw / 2}" y="${H - B - h - 6}" text-anchor="middle">${esc(fmt(v))}</text>` : ""}
+        <text x="${x + bw / 2}" y="${H - 8}" text-anchor="middle">${esc(l)}</text></g>`; }).join("")}</svg>`;
+  bindTips(el);
+}
+function lineChart(el, pts, { max = 100 } = {}) {               // pts: [[label, value]]
+  if (pts.length < 2) { el.innerHTML = '<div class="muted">Needs at least two scored calls.</div>'; return; }
+  const W = 560, H = 220, L = 30, B = 20, T = 14, step = (W - L - 10) / (pts.length - 1);
+  const xy = pts.map(([, v], i) => [L + i * step, H - B - (H - B - T) * v / max]);
+  el.innerHTML = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img"><g class="grid">${[0, 50, 100].map(t => { const y = H - B - (H - B - T) * t / max;
+      return `<line x1="${L}" x2="${W}" y1="${y}" y2="${y}"/><text x="${L - 6}" y="${y + 4}" text-anchor="end">${t}</text>`; }).join("")}</g>
+    <polyline points="${xy.map(p => p.join(",")).join(" ")}" fill="none" stroke="var(--primary)" stroke-width="2" stroke-linejoin="round"/>
+    ${xy.map(([x, y], i) => `<g data-tip="${esc(pts[i][0])}: ${pts[i][1]}"><rect x="${x - step / 2}" y="0" width="${step}" height="${H}" fill="transparent"/>
+      <circle cx="${x}" cy="${y}" r="4" fill="var(--primary)" stroke="var(--card)" stroke-width="2"/></g>`).join("")}</svg>`;
+  bindTips(el);
+}
+
+// ================================================================= analytics
+async function loadAnalytics() {
+  const a = await fetch("/api/analytics").then(r => r.json());
+  const k = [["Total calls", a.total_calls, "recorded and scored"], ["Lead qualification", pct(a.qualification_rate), "product + quantity + city captured"],
+             ["Avg QA score", a.avg_score ?? "–", "LLM judge, evidence-backed"], ["Audit verified", pct(a.audit_verified_rate), `${a.audited_calls} calls with a quantity`],
+             ["Median latency", a.latency_p50_ms ? a.latency_p50_ms + " ms" : "–", "caller stops → agent speaks"], ["Handoffs", a.handoffs, "to WhatsApp or a human"]];
+  $("kpis").innerHTML = k.map(([l, v, s]) => `<div class="card kpi"><div class="label">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join("");
+  barChart($("chartDays"), Object.entries(a.calls_per_day).map(([d, n]) => [new Date(d).toLocaleDateString("en-IN", { day: "numeric", month: "short" }), n]));
+  lineChart($("chartScores"), a.score_trend.map(s => [s.call_id.slice(9, 15).replace(/(..)(..)(..)/, "$1:$2"), s.score]));
+  barChart($("chartModes"), Object.entries(a.by_mode));
+}
+
+// ================================================================= quality
+const TRAITS = { hindi_numbers: "Says numbers in Hindi words", no_unit_first: "Gives a number without a unit",
+  confusable_product: "Similar-sounding product", product_pivot: "Switches product mid-call", vague_brief: "Vague requirement",
+  busy_caller: "Busy, impatient buyer", corrects_agent: "Corrects the agent", wants_human: "Demands a human", self_correction: "Corrects themselves" };
+async function loadQuality() {
+  const q = await fetch("/api/quality").then(r => r.json());
+  const ev = q.gym_runs.filter(r => r.kind === "eval");
+  const cur = ev[ev.length - 1];                         // the current production configuration
+  if (!cur) { $("qKpis").innerHTML = '<div class="muted">No evaluation run yet.</div>'; return; }
+  $("qSub").textContent = `Latest evaluation: ${cur.n} simulated IndiaMART buyers with known requirements, through the same code path as live calls.`;
+  const k = [["Lead fully qualified", pct(cur.qualification), "product, quantity, city and timeline all correct"],
+             ["Quantity accuracy", pct(cur.quantity), "captured quantity matches what the buyer wanted"],
+             ["Misheard quantities caught", pct(cur.asr_recovery), "speech-recognition errors fixed by read-back"],
+             ["Correct escalation", pct(cur.handoff), "human / WhatsApp handoff when needed"],
+             ["QA score", cur.judge ?? "–", "evidence-backed call review"]];
+  $("qKpis").innerHTML = k.map(([l, v, s]) => `<div class="card kpi"><div class="label">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join("");
+  const traits = Object.entries(cur.by_trait || {}).sort((a, b) => b[1] - a[1]);
+  hbarChart($("chartTraits"), traits.map(([t, v]) => [TRAITS[t] || t, Math.round(v * 100)]));
+}
+function hbarChart(el, data) {                                 // horizontal bars, values in %
+  if (!data.length) { el.innerHTML = '<div class="muted">No data yet.</div>'; return; }
+  el.innerHTML = data.map(([l, v]) => `<div class="lat" style="grid-template-columns:230px 1fr 48px" data-tip="${esc(l)}: ${v}% qualified">
+      <span style="font-size:14px">${esc(l)}</span><div class="track" style="height:10px"><div class="bar" style="height:10px;width:${v}%"></div></div><span>${v}%</span></div>`).join("");
+  bindTips(el);
+}
+
+// ================================================================= control tower
+async function loadControl() {
+  const c = await fetch("/api/control").then(r => r.json());
+  const chip = (s) => `<span class="chip ${s === "ok" ? "good" : s === "on-device" ? "violet" : "warn"}">${esc(s)}</span>`;
+  const roles = Object.entries(c.providers).map(([k, v]) => `<div class="field"><span class="k">${k}</span><span class="v" style="font-size:13px">${esc(String(v).replace(/,/g, " → "))}</span><span></span></div>`).join("");
+  const st = Object.entries(c.provider_status || {}).map(([k, v]) => `<div class="field"><span class="k" style="grid-column:span 2">${esc(k)}</span><span>${chip(v)}</span></div>`).join("");
+  $("ctProviders").innerHTML = `${roles}<div class="label" style="margin:14px 0 4px">Health at boot</div>${st || '<div class="muted">No probe results.</div>'}`;
+  const cm = c.compliance;
+  $("ctCompliance").innerHTML = `<div class="field"><span class="k">Calling window</span><span class="v">${esc(cm.calling_window)}</span><span>${cm.inside_window_now ? '<span class="chip good">open now</span>' : '<span class="chip warn">closed now</span>'}</span></div>
+    <div class="field"><span class="k">PII redaction</span><span class="v">Phone, email, PAN, GSTIN, Aadhaar masked before storage</span><span><span class="chip good">on</span></span></div>
+    <div class="field"><span class="k">Recording</span><span class="v">${esc(cm.recording)}</span><span></span></div>
+    <div class="field"><span class="k">Human handoff</span><span class="v">${esc(cm.human_handoff)}</span><span></span></div>
+    <div class="field"><span class="k">Second-model audit</span><span class="v">Every call with a quantity</span><span><span class="chip good">on</span></span></div>
+    <div class="field"><span class="k">ASR test set</span><span class="v"><a href="/record">Record real-voice test lines →</a></span><span></span></div>`;
+  const t = c.turn_taking;
+  $("ctTurn").innerHTML = `<div class="kv"><span class="k">Endpoint silence</span><span>${t.endpoint_ms} ms (complete phrase) · ${t.endpoint_incomplete_ms} ms after "aur…", "500…"</span>
+    <span class="k">Barge-in</span><span>${t.bargein_min_speech_ms} ms of speech + 2 confirmed words, near-field gated, echo-filtered</span>
+    <span class="k">VAD threshold</span><span>${t.vad_threshold} (Silero v5, 32 ms frames)</span></div>`;
+}
+
+route();

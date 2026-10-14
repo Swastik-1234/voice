@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from app.agent.playbooks import catalogue_of_modes, make_playbook
 from app.analysis import audit, scorecard
 from app.config import ROOT, settings
+from app.console_api import PROVIDER_STATUS, router as console_router
 from app.pipeline.session import CallSession
 from app.providers import make_judge_llm, make_llm, make_state_llm, make_stt_factory, make_tts
 
@@ -25,6 +26,16 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname
 log = logging.getLogger("server")
 
 app = FastAPI(title="IndiaMART Voice Sales Agent")
+app.include_router(console_router)
+
+
+@app.middleware("http")
+async def no_stale_frontend(request, call_next):
+    """The console is a single page: make browsers revalidate HTML/JS/CSS so a redeploy is seen immediately."""
+    resp = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static"):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
 app.mount("/static", StaticFiles(directory=ROOT / "web"), name="static")
 
 
@@ -51,12 +62,15 @@ async def probe_providers():
 
     async def ping(m):
         if m.provider in ("mlx", "ollama", "vllm"):
+            PROVIDER_STATUS[m.name] = "on-device"
             return
         try:
             await m.complete([{"role": "user", "content": "hi"}], max_tokens=1, timeout=8)
+            PROVIDER_STATUS[m.name] = "ok"
             log.info("provider ok: %s", m.name)
         except Exception as e:
             ChainLLM._trip(m, str(e))
+            PROVIDER_STATUS[m.name] = "out of credit" if "402" in str(e) else "unavailable"
             log.warning("provider unavailable at boot: %s (%s)", m.name, str(e)[:90])
     await asyncio.gather(*[ping(m) for m in talker.members])
     if settings.tts_provider == "cartesia":
@@ -65,8 +79,10 @@ async def probe_providers():
         try:
             await c.connect()
             await c.close()
+            PROVIDER_STATUS["cartesia (tts)"] = "ok"
             log.info("provider ok: cartesia")
         except Exception as e:
+            PROVIDER_STATUS["cartesia (tts)"] = "out of credit → Kokoro on-device" if "402" in str(e) else "unavailable"
             log.warning("cartesia unavailable at boot (%s); voice = on-device Kokoro, Devanagari script", str(e)[:80])
 
 
@@ -78,7 +94,10 @@ async def index():
 @app.get("/api/modes")
 async def modes():
     return {"modes": catalogue_of_modes(),
-            "providers": {"stt": settings.stt_provider, "llm": settings.talker.split(",")[0],
+            "providers": {"stt": settings.stt_provider, "llm": next((x for x in settings.talker.split(",")
+                          if PROVIDER_STATUS.get(x) in (None, "ok", "on-device")), settings.talker.split(",")[0]),
+                          "tts_effective": "kokoro (on-device fallback)" if settings.tts_provider == "cartesia"
+                          and PROVIDER_STATUS.get("cartesia (tts)", "ok") != "ok" else settings.tts_provider,
                           "tts": settings.tts_provider}}
 
 
@@ -110,17 +129,6 @@ async def asr_upload(sid: str, req: Request):
     return {"ok": True, "seconds": round(len(pcm) / 32000, 2)}
 
 
-@app.get("/api/calls")
-async def calls():
-    out = []
-    for p in sorted(settings.calls_dir.glob("*.json"), reverse=True):
-        if p.name.endswith(".score.json"):
-            continue
-        r = json.loads(p.read_text())
-        out.append({"call_id": r["call_id"], "title": r["title"], "duration_s": r["duration_s"]})
-    return out
-
-
 @app.get("/api/calls/{call_id}")
 async def call(call_id: str):
     p = settings.calls_dir / f"{call_id}.json"
@@ -128,6 +136,21 @@ async def call(call_id: str):
         raise HTTPException(404)
     s = settings.calls_dir / f"{call_id}.score.json"
     return {"call": json.loads(p.read_text()), "scorecard": json.loads(s.read_text()) if s.exists() else None}
+
+
+async def post_call(rec: dict, send_json):
+    """Scorecard (LLM judge + speech analytics + follow-up draft), then the second-model audit."""
+    score_path = settings.calls_dir / f"{rec['call_id']}.score.json"
+    card = await scorecard.build(make_judge_llm(), rec)
+    score_path.write_text(json.dumps(card, ensure_ascii=False, indent=2))
+    await send_json({"type": "scorecard", **card})
+    if any(t["role"] == "user" for t in rec["transcript"]):
+        try:
+            card["audit"] = await audit.run(rec, settings.calls_dir / rec["audio"])
+            score_path.write_text(json.dumps(card, ensure_ascii=False, indent=2))
+            await send_json({"type": "audit", **card["audit"]})
+        except Exception as e:
+            log.warning("audit failed: %s", e)
 
 
 @app.websocket("/ws")
@@ -174,18 +197,8 @@ async def ws_call(ws: WebSocket):
         await send_json({"type": "call_saved", "call_id": session.id})
         log.info("call %s saved (%.1fs)", session.id, rec["duration_s"])
         if len(rec["transcript"]) >= 2:
-            card = await scorecard.build(make_judge_llm(), rec)
-            score_path = settings.calls_dir / f"{session.id}.score.json"
-            score_path.write_text(json.dumps(card, ensure_ascii=False, indent=2))
-            await send_json({"type": "scorecard", **card})
-            # second-model audit of the captured lead (IndiaMART runs the same check before matchmaking)
-            if any(t["role"] == "user" for t in rec["transcript"]):
-                try:
-                    card["audit"] = await audit.run(rec, settings.calls_dir / rec["audio"])
-                    score_path.write_text(json.dumps(card, ensure_ascii=False, indent=2))
-                    await send_json({"type": "audit", **card["audit"]})
-                except Exception as e:
-                    log.warning("audit failed: %s", e)
+            # post-call work must finish even if the caller's socket is already gone (shield from cancellation)
+            await asyncio.shield(asyncio.ensure_future(post_call(rec, send_json)))
         try:
             await ws.close()
         except Exception:
