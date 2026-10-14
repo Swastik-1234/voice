@@ -54,6 +54,7 @@ class Settings:
     whisper_interim: bool = os.getenv("WHISPER_INTERIM", "0") == "1"
 
     cartesia_api_key: str = os.getenv("CARTESIA_API_KEY", "")
+    sarvam_tts_model: str = os.getenv("SARVAM_TTS_MODEL", "bulbul:v3")
     cartesia_model: str = os.getenv("CARTESIA_MODEL", "sonic-3")
     cartesia_version: str = os.getenv("CARTESIA_VERSION", "2025-04-16")
 

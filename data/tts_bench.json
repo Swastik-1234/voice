@@ -1,0 +1,15 @@
+[
+ {
+  "provider": "cartesia",
+  "status": "unavailable: server rejected WebSocket connection: HTTP 402"
+ },
+ {
+  "provider": "sarvam",
+  "status": "unavailable: Credits exhausted. Add credits in the API Dashboard."
+ },
+ {
+  "provider": "local",
+  "ttfb_median_ms": 8955,
+  "numbers_understood": "7/8"
+ }
+]

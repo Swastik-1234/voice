@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from app.agent.entities import extract_quantities, same_quantity
+from app.agent.entities import collapse_repeats, extract_quantities, same_quantity
 from app.config import settings
 
 log = logging.getLogger("audit")
@@ -97,7 +97,7 @@ async def run(record: dict, wav_path: Path) -> dict:
                       "live_quantities": live_q, "audit_quantities": audit_q, "agree": agree})
 
     lead_q = record.get("slots", {}).get("quantity")
-    full_audit = " ".join(w["w"] for w in words)
+    full_audit = collapse_repeats(" ".join(w["w"] for w in words))
     lead_supported = None
     if isinstance(lead_q, dict) and lead_q.get("value") is not None:
         lead_supported = any(same_quantity(lead_q, q) for q in _quantities(full_audit)) or \

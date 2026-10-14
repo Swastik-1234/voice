@@ -19,6 +19,10 @@ def make_tts():
         from app.providers.tts_cartesia import CartesiaTTS
         from app.providers.tts_fallback import FallbackTTS
         return FallbackTTS(CartesiaTTS())          # on-device Kokoro if Cartesia fails / runs out of credit
+    if settings.tts_provider == "sarvam":
+        from app.providers.tts_fallback import FallbackTTS
+        from app.providers.tts_sarvam import SarvamTTS
+        return FallbackTTS(SarvamTTS())            # Bulbul (India-native), Kokoro on-device if it fails
     if settings.tts_provider == "local":
         from app.providers.tts_local import LocalTTS
         return LocalTTS()

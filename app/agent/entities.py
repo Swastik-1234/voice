@@ -149,3 +149,16 @@ def same_quantity(a: dict | None, b: dict | None, tol: float = 0.01) -> bool:
     if ua and ub and ua != ub:
         return False
     return abs(va - vb) <= tol * max(abs(va), abs(vb), 1)
+
+
+def collapse_repeats(text: str, max_run: int = 2) -> str:
+    """Whisper-family decoders can loop on short/noisy audio ("चाहिए, चाहिए, चाहिए, चाहिए"). Keep at most
+    `max_run` consecutive copies of the same word (punctuation ignored for the comparison)."""
+    out, prev, run = [], None, 0
+    for w in text.split():
+        key = re.sub(r"[^\w\u0900-\u097F]", "", w).lower()
+        run = run + 1 if key and key == prev else 1
+        prev = key
+        if run <= max_run:
+            out.append(w)
+    return " ".join(out)

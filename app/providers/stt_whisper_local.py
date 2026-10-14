@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
+from app.agent.entities import collapse_repeats
 from app.config import settings
 from app.pipeline.vad import SileroVAD
 from app.providers.base import STTStream, TranscriptEvent
@@ -65,7 +66,7 @@ class WhisperLocalSTT(STTStream):
         words = [{"word": w["word"].strip(), "punctuated_word": w["word"].strip(), "start": start + w["start"],
                   "end": start + w["end"], "confidence": float(w.get("probability", 0.9))}
                  for s in res.get("segments", []) for w in s.get("words", [])]
-        text = res.get("text", "").strip()
+        text = collapse_repeats(res.get("text", "").strip())      # guard against decoder loops
         conf = float(np.mean([w["confidence"] for w in words])) if words else 0.5
         if not final and len(self.seg) == 0:
             return              # this interim's audio was already finalised; drop the stale interim
