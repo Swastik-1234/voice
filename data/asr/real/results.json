@@ -1,0 +1,196 @@
+{
+ "scores": {
+  "deepgram": {
+   "quantity_acc": 0.92,
+   "cer": 0.191,
+   "n": 25
+  },
+  "whisper_base": {
+   "quantity_acc": 0.12,
+   "cer": 0.446,
+   "n": 25
+  },
+  "whisper_finetuned": {
+   "quantity_acc": 0.84,
+   "cer": 0.298,
+   "n": 25
+  }
+ },
+ "predictions": [
+  {
+   "id": "r00",
+   "ref": "हाँ, पाँच सौ kg ही चाहिए।",
+   "deepgram": "हां, पांच सौ kg ही चाहिए.",
+   "whisper_base": "हाँ 500 के जी ये चाहिए है",
+   "whisper_finetuned": "हाँ, 500 kg, 8 चाहिए"
+  },
+  {
+   "id": "r01",
+   "ref": "हाँ, लेकिन quantity पंद्रह सौ मीटर है, डेढ़ सौ नहीं।",
+   "deepgram": "हाँ, लेकिन quantity पंद्रह सौ meter है, डेढ़ सौ नई.",
+   "whisper_base": "हाँ लेकिन क्वांटिटी पंद्रा सो मीटर है देट सो नहीं",
+   "whisper_finetuned": "हाँ, लेकिन quantity 1,500 meter है, 150 meter"
+  },
+  {
+   "id": "r02",
+   "ref": "जी, पाँच सौ piece ही हैं। अब ये बताइए कि इसका price क्या रहेगा?",
+   "deepgram": "जी, पांच सौ piece ही है. अब यह बताएं कि इसका price क्या रहेगा.",
+   "whisper_base": "जी पान्सो पीस ही है अब ये बताएं कि इसका प्राइस क्या रहेगा",
+   "whisper_finetuned": "जी, 500 piece ही है, अब ये बताइए कि इसका price क्या नहींगा"
+  },
+  {
+   "id": "r03",
+   "ref": "हाँ जी, fifty piece, Coimbatore। Resale के लिए चाहिए।",
+   "deepgram": "हाँ जी, 50 piece Coimbatore resale के लिए चाहिए.",
+   "whisper_base": "हाँ जी 50 पीस कोईमबर्टोर रीसेल के लिए चाहिए",
+   "whisper_finetuned": "हाँ जी, 50 piece Coimbatore resell के लिए चाहिए"
+  },
+  {
+   "id": "r04",
+   "ref": "पाँच सौ piece चाहिए।",
+   "deepgram": "पांच सौ piece चाहिए.",
+   "whisper_base": "पान सो पीस चाहिए",
+   "whisper_finetuned": "500 piece चाहिए"
+  },
+  {
+   "id": "r05",
+   "ref": "मुझे डेढ़ सौ piece चाहिए।",
+   "deepgram": "मुझे डेढ़ सौ piece चाहिए.",
+   "whisper_base": "मुझे देड़ सो पीस चाहिए",
+   "whisper_finetuned": "मुझे 150 piece चाहिए"
+  },
+  {
+   "id": "r06",
+   "ref": "नहीं नहीं, बीस tonne है, चालीस नहीं। और हाँ, delivery Nagpur में चाहिए।",
+   "deepgram": "नहीं नहीं, बीस tonne है चालीस नहीं. और, हां, delivery Nagpur में चाहिए.",
+   "whisper_base": "नहीं नहीं 20 टन है 40 नहीं और हां डलिवरी नाकपुर में चाहिए",
+   "whisper_finetuned": "नहीं नहीं, 20 ton है, 40 नहीं, और हाँ, delivery Nagpur में चाहिए"
+  },
+  {
+   "id": "r07",
+   "ref": "nahi, पंद्रह दिन, चालीस नहीं। और पांच सौ meter पहले ही बता दिया था।",
+   "deepgram": "नहीं, पंद्रह दिन, चालीस नहीं, और पांच सौ meter पहले ही बता दिया था.",
+   "whisper_base": "नहीं, पंद्रा दिन, चालिस नहीं और पान्सो मीटर पहले ही बता दिया था।",
+   "whisper_finetuned": "नहीं नहीं, 15 din, 40 नहीं, और 500 meter पहला ही बतादिया था"
+  },
+  {
+   "id": "r08",
+   "ref": "हाँ, पंद्रह सौ piece ही चाहिए। ये मुझे client project के लिए चाहिए।",
+   "deepgram": "हां, पंद्रह सौ piece ही चाहिए. यह मुझे client project के लिए चाहिए.",
+   "whisper_base": "हाँ पंदरा सो पीज ही चाहिए ये मुझे क्लाइन्ट प्रोजेट्ट के लिए चाहिए",
+   "whisper_finetuned": "हाँ, 1,500 piece है, चाहिए, यह मुझे client project के लिए चाहिए"
+  },
+  {
+   "id": "r09",
+   "ref": "हाँ, पांच सौ piece सही है। और resale trading के लिए है।",
+   "deepgram": "हां, पांच सौ piece सही है और resale trading के लिए है.",
+   "whisper_base": "हाँ पान्सो पीस सही है और रीसेल ट्रेडिंग के लिए हैं",
+   "whisper_finetuned": "हाँ, 500 piece चाहिए, और resell trading के लिए है"
+  },
+  {
+   "id": "r10",
+   "ref": "नहीं नहीं, तीस छह W है, तीन छह zero नहीं। और quantity दस piece चाहिए।",
+   "deepgram": "नहीं नहीं. तीस छह double है, तीन छह 0 नहीं और quantity दस piece चाहिए.",
+   "whisper_base": "नहीं नहीं तीस चाहर डंबलो है तीन चाहर जीरो नहीं और क्वाट्रिटी तस पीस चाहिए जाए",
+   "whisper_finetuned": "नहीं नहीं, 3 chair, 0 chair नहीं, और 40 piece चाहिए"
+  },
+  {
+   "id": "r11",
+   "ref": "पाँच सौ meter चाहिए।",
+   "deepgram": "पांच सौ meter चाहिए.",
+   "whisper_base": "पान्सो मीटर चाहिए",
+   "whisper_finetuned": "500 meter चाहिए"
+  },
+  {
+   "id": "r12",
+   "ref": "नहीं नहीं, दस piece चाहिए।",
+   "deepgram": "नहीं नहीं, दस piece चाहिए.",
+   "whisper_base": "नई नई दस पीस चाहिए",
+   "whisper_finetuned": "नहीं नहीं, 10 piece चाहिए"
+  },
+  {
+   "id": "r13",
+   "ref": "शुरू में मैंने बीस piece सोचा था, पर नहीं, दस piece ही चाहिए।",
+   "deepgram": "शुरू में मैंने बीस piece सोचा था, पर नहीं, दस piece ही चाहिए.",
+   "whisper_base": "शुरू में मैंने 20-20 सोचा था पर नहीं 10-20 ही चाहिए",
+   "whisper_finetuned": "Surnow में मैंने 20 piece socha था, पर नहीं, 10 piece ही चाहिए"
+  },
+  {
+   "id": "r14",
+   "ref": "नहीं, डेढ़ सौ नहीं, पंद्रह सौ piece चाहिए। और हाँ, delivery कानपुर में ही चाहिए।",
+   "deepgram": "नहीं, डेढ़ सौ नहीं, पंद्रह से पंद्रह सौ piece चाहिए. और, हां, Delhivery Kanpur में ही चाहिए.",
+   "whisper_base": "नहीं देट सो नहीं 15 से 15 सो पीस चाहिए और हाँ डेलिवरी कानपूर में ही चाहिए",
+   "whisper_finetuned": "नहीं, 150 नहीं, 1,500 piece चाहिए, और हाँ, delivery Kanpur में ही चाहिए"
+  },
+  {
+   "id": "r15",
+   "ref": "पाँच टन है, पच्चीस नहीं।",
+   "deepgram": "आज के अंदर पच्चीस नहीं.",
+   "whisper_base": "बाच करना पचीस नहीं",
+   "whisper_finetuned": "5, 15, 25 नहीं"
+  },
+  {
+   "id": "r16",
+   "ref": "पच्चीस piece चाहिए मुझे.",
+   "deepgram": "क्या space चाहिए मुझे?",
+   "whisper_base": "चीज़ पीस चाहिए मुझे",
+   "whisper_finetuned": "20 piece चाहिए, मुझे"
+  },
+  {
+   "id": "r17",
+   "ref": "नहीं, पच्चीस piece ही चाहिए। delivery Kanpur में करनी है।",
+   "deepgram": "नहीं, पच्चीस piece ही चाहिए. Delhivery Kanpur में करना है.",
+   "whisper_base": "नहीं पच्चीज पीसी चएए डेलिरी कानपूर में करना है",
+   "whisper_finetuned": "नहीं, 25 piece चाहिए, Delhi, Kanpur में करना है"
+  },
+  {
+   "id": "r18",
+   "ref": "नहीं, quantity 1500 piece है, 15,000 नहीं। और delivery Ludhiana में चाहिए।",
+   "deepgram": "नहीं, quantity पंद्रह सौ piece है. पंद्रह हज़ार नहीं और delivery Ludhiana में चाहिए.",
+   "whisper_base": "नहीं क्वांटिटीटी पंदरा सब पीस है पंदरा हजार नहीं और टेलिवरी लुदिया नमें चाहिए",
+   "whisper_finetuned": "नहीं, quantity 1,500 piece है, 15,000 नहीं, delivery Ludhiana में चाहिए"
+  },
+  {
+   "id": "r19",
+   "ref": "हाँ, 1500 पीस, एयर कम्प्रेसर ही, Kanpur में।",
+   "deepgram": "हां, पंद्रह सौ piece air Compressor ही Kanpur में.",
+   "whisper_base": "हाँ 1520 एयर कंप्रेसरी कान्पूर में",
+   "whisper_finetuned": "हाँ, 1,500 piece, air compressor, Kanpur में"
+  },
+  {
+   "id": "r20",
+   "ref": "हाँ हाँ, 1500 piece सही है।",
+   "deepgram": "हां हां, पंद्रह सौ piece सही है.",
+   "whisper_base": "हाहां 15 सुपी साइए है",
+   "whisper_finetuned": "हाँ, 15 piece चाहिए"
+  },
+  {
+   "id": "r21",
+   "ref": "हाँ, 500 meter ही चाहिए। 2 mm thickness वाला।",
+   "deepgram": "हां, पांच सौ meter ही चाहिए. दो thickness वाला.",
+   "whisper_base": "हाँ 500 मीटरी चाहिए 2 mm तिकनेस वाला",
+   "whisper_finetuned": "हाँ, 500 meter चाहिए, 2 mm thickness, बादा"
+  },
+  {
+   "id": "r22",
+   "ref": "नहीं, 500 piece ही चाहिए। और हाँ, delivery Pune में ही होनी है।",
+   "deepgram": "नहीं, पांच सौ piece ही चाहिए और, हां, delivery पूंदे में ही होनी है.",
+   "whisper_base": "नहीं पांच सो पीस ही चाहिए और हाँ डेलिवरी पून्दे में ही होनी है।",
+   "whisper_finetuned": "नहीं, 500 piece चाहिए, और हाँ, delivery, Pune में ही हो नहीं"
+  },
+  {
+   "id": "r23",
+   "ref": "नहीं नहीं, 500 meter चाहिए।",
+   "deepgram": "नहीं नहीं, पांच सौ meter चाहिए.",
+   "whisper_base": "नहीं नहीं 500 मिटर चाहिए",
+   "whisper_finetuned": "नहीं नहीं, 500 meter चाहिए"
+  },
+  {
+   "id": "r24",
+   "ref": "ये 5000 kg weight के हिसाब से है। और purpose मेरा resale और trading का है।",
+   "deepgram": "यह पांच हज़ार kg weight के हिसाब से है और purpose मेरा resale और trading का है.",
+   "whisper_base": "यह 5000 के जी वेट के हिसाब से है और परपस मेरा रीसेल और ट्रेडिंग का है",
+   "whisper_finetuned": "हीं 5,000 kg weight के hesap से है और 55 meter reseller trading का है"
+  }
+ ]
+}

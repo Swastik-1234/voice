@@ -38,7 +38,7 @@ def whisper_mlx(rows):
                                    language="hi", condition_on_previous_text=False)["text"].strip() for r in rows]
 
 
-def whisper_ft(rows, path="models/kaggle-asr/whisper-hinglish-merged"):
+def whisper_ft(rows, path="models/whisper-hinglish"):
     import torch
     from transformers import WhisperForConditionalGeneration, WhisperProcessor
     proc = WhisperProcessor.from_pretrained(path)
@@ -63,7 +63,7 @@ if __name__ == "__main__":
     results, preds = {}, {}
     preds["deepgram"] = asyncio.run(deepgram(rows))
     preds["whisper_base"] = whisper_mlx(rows)
-    if Path("models/kaggle-asr/whisper-hinglish-merged").exists():
+    if Path("models/whisper-hinglish").exists():
         preds["whisper_finetuned"] = whisper_ft(rows)
     for k, h in preds.items():
         results[k] = score(h, rows)

@@ -40,7 +40,16 @@ list fixed it without losing product recall.
 | Test set | Base quantity | Fine-tuned quantity | Base CER | Fine-tuned CER |
 |---|---|---|---|---|
 | 150 template sentences, unseen Cartesia voices | 38.2% | 100% | 0.457 | 0.000 |
-| Real human voice, free-form sentences | _pending recordings_ | | | |
+| **Real human voice, 25 free-form sentences** | **12%** | **84%** | 0.446 | 0.298 |
+
+**Real voice, all systems:** Deepgram (production config) 92% quantity accuracy, CER 0.191;
+base Whisper 12%; fine-tuned Whisper 84%.
+* The fine-tune transfers to a real speaker (12% → 84%), but far less than the synthetic "100%". That is the
+  real generalisation gap, and it is caused by **template overfitting**: it sometimes produces training-style
+  phrases ("15 piece" for "1500 piece", "55 meter reseller").
+* **Deepgram stays the production STT** (92%). On natural speech with `numerals=true` it keeps "पांच सौ" as
+  words, which our parser converts. The fine-tuned Whisper is the on-device STT (base Whisper: 12%).
+* Next step: train on natural, non-template sentences (e.g. gym caller lines) plus real recordings.
 
 ⚠️ **Caveat, stated plainly:** 46 of the 150 test sentences also appeared in training (spoken by other voices),
 and all sentences come from the same 9 templates. The fine-tuned model is exact even on the 104 unseen
@@ -92,3 +101,15 @@ Roman Hinglish with an English accent).
 | Clean replies (all rules incl. leaked tokens) | 74% | 0% | **100%** |
 | Eval loss | – | 1.28 | **0.49** |
 | Leaked-token samples among 600 DPO candidates | – | 80% | **0%** |
+
+## 8. DPO on top of SFT
+| | Value |
+|---|---|
+| Preference pairs | 79 (27 rule-violation, ~52 judge-ranked; 87 judge failures **dropped**, not guessed) |
+| Train loss | 0.69 → 0.53 |
+| Held-out reward accuracy / margin | **0.50 / -0.03** (8 held-out pairs) |
+| Clean replies on held-out turns | 26/27 (SFT: 27/27) |
+
+**Finding:** with 79 pairs DPO fit the training preferences but did **not** generalise. The bottleneck was
+judge capacity (free-tier quota), not the method. An earlier build that silently used the default order for
+failed judge calls would have trained on up to 70 *random* preferences; that bug was caught and fixed first.

@@ -1,0 +1,7 @@
+{
+  "pairs": 79,
+  "train_loss": 0.5329199184974035,
+  "eval_rewards_accuracy": 0.5,
+  "eval_rewards_margin": -0.03315548785030842,
+  "minutes": 32.5
+}
