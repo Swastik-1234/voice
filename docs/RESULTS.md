@@ -49,6 +49,7 @@ base Whisper 12%; fine-tuned Whisper 84%.
   phrases ("15 piece" for "1500 piece", "55 meter reseller").
 * **Deepgram stays the production STT** (92%). On natural speech with `numerals=true` it keeps "पांच सौ" as
   words, which our parser converts. The fine-tuned Whisper is the on-device STT (base Whisper: 12%).
+* Converted to MLX (LoRA deltas baked into the MLX turbo weights, [training/whisper_lora_to_mlx.py](../training/whisper_lora_to_mlx.py)): **88%** on the same real recordings. It is now the on-device STT.
 * Next step: train on natural, non-template sentences (e.g. gym caller lines) plus real recordings.
 
 ⚠️ **Caveat, stated plainly:** 46 of the 150 test sentences also appeared in training (spoken by other voices),

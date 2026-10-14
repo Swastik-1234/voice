@@ -46,7 +46,10 @@ class Settings:
     vllm_base_url: str = os.getenv("VLLM_BASE_URL", "http://localhost:8000/v1")
     mlx_base_url: str = os.getenv("MLX_BASE_URL", "http://localhost:8081/v1")
     local_tts_url: str = os.getenv("LOCAL_TTS_URL", "http://localhost:8082")
-    whisper_local_model: str = os.getenv("WHISPER_LOCAL_MODEL", "mlx-community/whisper-large-v3-turbo")
+    # our Hinglish fine-tune (real-voice quantity accuracy 88% vs 12% for base turbo) when it has been built
+    whisper_local_model: str = os.getenv("WHISPER_LOCAL_MODEL", str(ROOT / "models" / "whisper-hinglish-mlx")
+                                         if (ROOT / "models" / "whisper-hinglish-mlx").exists()
+                                         else "mlx-community/whisper-large-v3-turbo")
     # live re-decoding while the caller speaks: nice partial captions, but it hogs a laptop GPU shared with the LLM
     whisper_interim: bool = os.getenv("WHISPER_INTERIM", "0") == "1"
 
