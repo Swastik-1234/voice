@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.agent.playbooks import catalogue_of_modes, make_playbook
-from app.analysis import scorecard
+from app.analysis import audit, scorecard
 from app.config import ROOT, settings
 from app.pipeline.session import CallSession
 from app.providers import make_judge_llm, make_llm, make_state_llm, make_stt_factory, make_tts
@@ -175,8 +175,17 @@ async def ws_call(ws: WebSocket):
         log.info("call %s saved (%.1fs)", session.id, rec["duration_s"])
         if len(rec["transcript"]) >= 2:
             card = await scorecard.build(make_judge_llm(), rec)
-            (settings.calls_dir / f"{session.id}.score.json").write_text(json.dumps(card, ensure_ascii=False, indent=2))
+            score_path = settings.calls_dir / f"{session.id}.score.json"
+            score_path.write_text(json.dumps(card, ensure_ascii=False, indent=2))
             await send_json({"type": "scorecard", **card})
+            # second-model audit of the captured lead (IndiaMART runs the same check before matchmaking)
+            if any(t["role"] == "user" for t in rec["transcript"]):
+                try:
+                    card["audit"] = await audit.run(rec, settings.calls_dir / rec["audio"])
+                    score_path.write_text(json.dumps(card, ensure_ascii=False, indent=2))
+                    await send_json({"type": "audit", **card["audit"]})
+                except Exception as e:
+                    log.warning("audit failed: %s", e)
         try:
             await ws.close()
         except Exception:

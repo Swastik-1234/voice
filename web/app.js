@@ -33,7 +33,7 @@ $("past").onchange = async (e) => {
   resetUI();
   d.call.transcript.forEach(t => addMsg(t.role, t.text, t.role === "user" ? "caller" : (t.interrupted ? "AI · interrupted" : "AI"), t.interrupted));
   renderSlots(d.call.slots);
-  if (d.scorecard) renderScorecard(d.scorecard);
+  if (d.scorecard) { renderScorecard(d.scorecard); if (d.scorecard.audit) renderAudit(d.scorecard.audit); }
 };
 loadPast();
 
@@ -130,7 +130,8 @@ function onEvent(m) {
     case "metrics": addLatency(m); break;
     case "event": addEvent(m); break;
     case "agent_hangup": setTimeout(endCall, 400); break;
-    case "scorecard": renderScorecard(m); ws && ws.close(); loadPast(); break;
+    case "scorecard": renderScorecard(m); $("status").textContent = "auditing lead…"; break;
+    case "audit": renderAudit(m); ws && ws.close(); loadPast(); break;
   }
 }
 function setOrb(s) { $("orb").className = "orb " + s; }
@@ -214,6 +215,19 @@ function renderScorecard(c) {
     ${imp ? `<h3 style="margin-top:14px">Say this instead</h3><ul>${imp}</ul>` : ""}`;
   $("scorecard").classList.remove("hidden");
   $("scorecard").scrollIntoView({ behavior: "smooth" });
+  $("status").textContent = "call ended";
+}
+function renderAudit(a) {
+  const badge = { verified: "✅ verified", needs_review: "⚠️ needs review", no_quantity_to_verify: "– nothing to verify" }[a.verdict] || a.verdict;
+  const lq = a.lead_quantity && a.lead_quantity.value != null ? `${a.lead_quantity.value} ${a.lead_quantity.unit || ""}` : "–";
+  const flags = (a.flags || []).map(f => f.kind === "lead_quantity_unverified"
+      ? `<li>Lead quantity <b>${esc(lq)}</b> not heard by the auditor (heard: ${esc((f.audit_heard || []).join(", ") || "none")})</li>`
+      : `<li>[${f.t}s] live heard “${esc(f.live)}” but auditor heard “${esc(f.audit)}”</li>`).join("");
+  const html = `<h3 style="margin-top:16px">Post-call audit · ${esc(a.auditor)}</h3>
+    <div class="reveal"><div><b>${badge}</b> · lead quantity ${esc(lq)}</div>
+    ${flags ? `<ul>${flags}</ul>` : `<div class="muted">The independent re-transcription agrees with what the agent captured.</div>`}</div>`;
+  $("scorecard").insertAdjacentHTML("beforeend", html);
+  $("scorecard").classList.remove("hidden");
   $("status").textContent = "call ended";
 }
 function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }

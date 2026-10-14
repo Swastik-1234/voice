@@ -83,7 +83,7 @@ def _words_to_number(tokens: list[str]) -> tuple[float | None, int]:
             seen = True
         elif t in _PREFIX_MOD and not seen:
             mod = _PREFIX_MOD[t]
-        elif t in _MULT and (seen or mod):
+        elif t in _MULT and (seen or mod or i == 0):   # a bare "सौ machine" / "hazaar piece" = 1 x multiplier
             base = current if current else 1
             base += mod
             mod = 0.0
