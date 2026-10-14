@@ -42,9 +42,18 @@ SCRIPTS = {
 }
 
 
+# Writing in Devanagari pulls LLMs toward formal "news-reader" Hindi (क्षमा, आवश्यकता, कृपया), which sounds robotic
+# on a sales call. Real Indian callers speak everyday Hinglish, so ask for that vocabulary explicitly.
+SPOKEN_STYLE = ("Sound like a friendly young sales executive on the phone, not a news reader. Use everyday spoken "
+                "Hinglish words even in Devanagari: सॉरी (not क्षमा), ज़रूरत (not आवश्यकता), प्लीज़ (not कृपया), "
+                "ओके, एक सेकंड, बताइए, रेट, क्वांटिटी, डिलीवरी, कन्फर्म. Use contractions and natural fillers sparingly; "
+                "never apologise twice in a row.")
+
+
 def voice_rules(script: str = "roman") -> str:
     s, n = SCRIPTS.get(script, SCRIPTS["roman"])
-    return _VOICE_RULES.replace("{SCRIPT_RULE}", s).replace("{NUMBER_RULE}", n)
+    rules = _VOICE_RULES.replace("{SCRIPT_RULE}", s).replace("{NUMBER_RULE}", n)
+    return rules + ("\n- " + SPOKEN_STYLE if script.startswith("devanagari") else "")
 
 
 VOICE_RULES = voice_rules("roman")

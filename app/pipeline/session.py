@@ -111,6 +111,7 @@ class CallSession:
         script = voice_script(tts)
         if script != "roman":
             use_script(pb, script)
+        self.voice_needs_sentences = script == "devanagari_digits"      # Sarvam Bulbul
         self.state_llm = state_llm             # background tracker (None = disabled)
         if hasattr(llm, "on_fallback"):
             llm.on_fallback = lambda detail: self._event("llm_fallback", detail=detail)
@@ -462,7 +463,10 @@ class CallSession:
                 while True:
                     mt = PHRASE_END.search(buf)
                     # the FIRST phrase may break at an early comma so audio starts sooner; later ones need 25+ chars
-                    min_comma = 2 if first_push is None else 25     # "जी," alone is fine to speak first
+                    # chunked voices (Bulbul) synthesise each push separately: give them whole sentences, never
+                    # comma pieces, or prosody resets mid-sentence. Streaming voices (Cartesia/Kokoro) can start early.
+                    sentence_only = self.voice_needs_sentences
+                    min_comma = 10**6 if sentence_only else (2 if first_push is None else 25)
                     if not mt or (mt.group(2) and mt.end() < min_comma):
                         break
                     phrase, buf = buf[: mt.end()], buf[mt.end():]
@@ -521,7 +525,9 @@ class CallSession:
         import random
         self.filler_played = None
         choices = [f for f in self.fillers if f != self.last_filler]
-        if not choices or random.random() < 0.3:          # not every turn: constant fillers sound robotic
+        # only after a substantive answer (3+ real words), and only about half the time: a "जी…" after every
+        # short "हाँ" sounds mechanical
+        if not choices or len(self._real_words()) < 3 or random.random() < 0.5:
             return
         text = random.choice(choices)
         pcm = self.fillers[text]

@@ -28,9 +28,20 @@ VOICE_MAP = {"a81fccdc-5595-4dfc-ae76-4de6a515b8a2": "neha",     # Asha (cleares
              "4877b818-c7fe-4c89-b1cf-eadf8e23da72": "rahul"}    # Ramesh
 
 
-def mp3_to_pcm16(mp3: bytes, rate: int) -> bytes:
+def mp3_to_pcm16(mp3: bytes, rate: int, keep_lead_ms: int = 30, keep_tail_ms: int = 90) -> bytes:
+    """Decode one MP3 segment and trim its edge silence. Each segment carries encoder padding plus Bulbul's own
+    lead-in/tail silence; concatenated as-is they create 300-500 ms gaps inside a sentence (choppy, robotic)."""
     d = miniaudio.decode(mp3, output_format=miniaudio.SampleFormat.SIGNED16, nchannels=1, sample_rate=rate)
-    return np.asarray(d.samples, dtype=np.int16).tobytes()
+    x = np.asarray(d.samples, dtype=np.int16)
+    if len(x) == 0:
+        return b""
+    env = np.abs(x.astype(np.int32))
+    voiced = np.nonzero(env > 400)[0]
+    if len(voiced) == 0:
+        return b""
+    a = max(0, voiced[0] - rate * keep_lead_ms // 1000)
+    b = min(len(x), voiced[-1] + rate * keep_tail_ms // 1000)
+    return x[a:b].tobytes()
 
 
 class SarvamTTSStream(TTSStream):
@@ -53,7 +64,7 @@ class SarvamTTSStream(TTSStream):
             await self.ws.send(json.dumps({"type": "config", "data": {
                 "model": settings.sarvam_tts_model, "language_code": "hi-IN", "speaker": self.speaker, "pace": settings.sarvam_tts_pace,
                 "speech_sample_rate": settings.tts_sample_rate, "output_audio_codec": "mp3", "output_audio_bitrate": "64k",
-                "min_buffer_size": 30, "max_chunk_length": 120}}))
+                "min_buffer_size": 60, "max_chunk_length": 250}}))   # bigger chunks = continuous prosody
             self._ready.set()
             async for raw in self.ws:
                 msg = json.loads(raw)
