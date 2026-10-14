@@ -66,8 +66,42 @@ and it is evaluated on *different* TTS voices than training, scored on entity ac
 Replace synthetic ASR data with real call audio and human corrections; train the turn detector on real pauses;
 fit the gym's buyer simulator on real transcripts; use human-handoff outcomes as reward signal for DPO.
 
+## Newer questions you can now answer with data
+**Q: Did fine-tuning actually help, end to end?**
+Yes for SFT: on the same 20 simulated buyers, the on-device 4B student went from **40% to 70%** fully qualified
+leads (quantity read-back 90% → 100%, stacked questions 74% → 37%). DPO v1 (79 pairs) did **not** generalise
+(held-out reward accuracy 0.50). I scaled it with judge-free, rule-based pairs (171) for v2. I reported the null
+result rather than hiding it.
+
+**Q: How did the fine-tuned Whisper do on a real person?**
+On my own voice (25 free-form lines): base Whisper got 12% of quantities right, ours **84-88%**, Deepgram 92%.
+The synthetic test said 100%, and the gap is template overfitting (it sometimes produces training-style phrases).
+So Deepgram stays the cloud STT, and ours is the on-device STT, where the alternative is 12%.
+
+**Q: How do you catch errors the live agent makes?**
+A **post-call audit**: a second transcription of the full recording (Deepgram batch with full context, or our
+Whisper on-device) re-extracts quantities. If the lead's quantity isn't supported, the lead is flagged for
+review before reaching sellers. It caught a live 20,000 that should have been 2,500.
+
+**Q: How do you make turn-taking feel human?**
+Endpointing depends on what was said; barge-in needs confirmed words; and an **instant acknowledgement**
+("जी…", "अच्छा…" pre-synthesised in the agent's voice) plays ~0.4 s after the caller stops, masking the ~1.5 s
+the LLM and TTS need. A leading "जी," in the LLM reply is stripped so it is never said twice.
+
+**Q: What broke in production-like conditions?**
+* The local LLM server crashed with an adapter loaded: MLX streams are per-thread, so I rebuilt it as a
+  single-thread scheduler with token-level priority for voice turns.
+* Abandoned requests kept generating after client timeouts, and the server ground to a halt under memory
+  pressure. Fixed with job cancellation on disconnect.
+* PyTorch (Kokoro) and MLX (Whisper) segfault in one process on macOS, so each ML runtime runs in its own service.
+* A benchmark that repeated one sentence said MPS was 2x faster than CPU for TTS. On unseen sentences it was
+  3x *slower*. Benchmarks now use varied inputs.
+
 ## Numbers to remember
 * Quantity accuracy at STT: 51% → 70.6% (config fix). Gym end to end: 86.7% → 93.3% (conflict lock).
 * Full qualification: Groq 31.6% → Sarvam 80% → 83.3%. Judge 73 → 84 → 90.
 * Local first token: 2.5 s → 0.7 s via KV prefix caching.
+* On-device student: lead qualification 40% → **70%** after SFT.
+* Real-voice quantity accuracy: base Whisper 12% → **ours 84-88%** (Deepgram 92%).
+* Instant acknowledgement at **~0.4 s** after the caller stops; full reply ~1.5-2 s.
 * IndiaMART VANI: ~1 lakh calls/day, ~95% automated, +20% conversion vs humans (company-reported).
