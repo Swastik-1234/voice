@@ -195,4 +195,7 @@ class SarvamTTS(TTS):
     out_of_credit = False
 
     async def new_stream(self, voice_id: str, language: str = "hi") -> SarvamTTSStream:
+        # "<bulbul speaker>:<fallback voice id>" (per-persona voices) or a plain playbook voice id
+        if ":" in voice_id:
+            return SarvamTTSStream(voice_id.split(":", 1)[0])
         return SarvamTTSStream(VOICE_MAP.get(voice_id, "neha"))

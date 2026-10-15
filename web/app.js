@@ -6,7 +6,7 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const pct = (x) => x == null ? "–" : Math.round(x * 100) + "%";
 const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
-let mode = "buyer_qualification", scenario = null, modes = {}, ws = null, micCtx = null, micStream = null, playCtx = null;
+let mode = "trainer", scenario = null, modes = {}, plan = null, ws = null, micCtx = null, micStream = null, playCtx = null;
 let playHead = 0, sources = [], callStart = 0, timerId = null, latencies = [], libFilter = "all", libCache = [], showTests = false;
 
 // ================================================================= router
@@ -23,7 +23,7 @@ window.addEventListener("hashchange", route);
 
 // ================================================================= setup
 fetch("/api/modes").then(r => r.json()).then(d => {
-  modes = d.modes;
+  modes = d.modes; plan = d.plan;
   $("providers").textContent = `${d.providers.stt} · ${d.providers.llm.split(":").pop()} · ${d.providers.tts_effective || d.providers.tts}`;
   fillPersonas();
 });
@@ -41,15 +41,22 @@ function fillPersonas() {
   const list = modes[mode] || [];
   scenario = list[0] && list[0].id;
   $("personas").innerHTML = list.map((s, i) => {
+    if (mode === "trainer") {
+      const tone = { easy: "good", medium: "warn", hard: "bad" }[s.difficulty] || "";
+      return `<button class="persona ${i ? "" : "on"}" data-id="${esc(s.id)}"><b>${esc(s.name)} <span class="chip ${tone}">${esc(s.difficulty)}</span></b>
+        <span class="trait">${esc(s.trait)}</span><span class="about">${esc(s.about)}</span></button>`;
+    }
     const [name, ...rest] = s.label.split(" · ");
     return `<button class="persona ${i ? "" : "on"}" data-id="${esc(s.id)}"><b>${esc(name)}</b>${esc(rest.join(" · "))}</button>`;
   }).join("");
+  $("personas").classList.toggle("rich", mode === "trainer");
+  renderBrief();
   document.querySelectorAll("#personas .persona").forEach(b => b.onclick = () => {
     if (ws) return;
     document.querySelectorAll("#personas .persona").forEach(x => x.classList.remove("on"));
     b.classList.add("on"); scenario = b.dataset.id;
   });
-  $("leadTitle").firstChild.textContent = mode === "trainer" ? "Customer mood " : mode === "seller_pitch" ? "Deal notes " : "Lead capture ";
+  $("leadTitle").firstChild.textContent = mode === "trainer" ? "Supplier mood " : mode === "seller_pitch" ? "Deal notes " : "Lead capture ";
   renderLead({});
 }
 $("callBtn").onclick = () => ws ? endCall() : startCall();
@@ -163,13 +170,23 @@ function fmtVal(v) {
   if (typeof v === "object") return Object.values(v).join(", ");
   return String(v);
 }
+function renderBrief() {
+  $("briefCard").classList.toggle("hidden", mode !== "trainer" || !plan);
+  if (mode !== "trainer" || !plan) return;
+  $("brief").innerHTML = `<p style="margin:0 0 10px;font-size:14px"><b>Goal:</b> get the supplier interested in the plan and agree to a <b>meeting at a specific time</b>.</p>
+    <div class="plan"><b>${esc(plan.name)}</b><div class="muted" style="font-size:13px;margin:2px 0 8px">${esc(plan.price)}</div>
+    <ul class="clean" style="font-size:13px">${plan.benefits.map(b => `<li>${esc(b)}</li>`).join("")}</ul>
+    <div class="muted" style="font-size:12px;margin-top:8px">Suits ${esc(plan.suits)}. Meeting = ${esc(plan.meeting)}.</div></div>`;
+}
 function renderLead(s) {
   s = s || {};
   if (mode === "trainer") {
     const m = ["interest", "patience"].map(k => `<div class="meter"><label><span>${k}</span><span>${s[k] ?? "–"}</span></label><div class="bar"><div class="fill" style="width:${s[k] || 0}%"></div></div></div>`).join("");
-    const chk = [["hidden_objection_uncovered", "Hidden objection"], ["budget_uncovered", "Real budget"], ["real_need_uncovered", "Real need"]]
-      .map(([k, l]) => `<div class="field"><span class="k">${l}</span><span class="v ${s[k] ? "" : "none"}">${s[k] ? "uncovered" : "not yet"}</span><span>${s[k] ? '<span class="chip good">✓</span>' : ""}</span></div>`).join("");
-    $("meters").innerHTML = m; $("lead").innerHTML = chk; return;
+    const chk = [["real_need_uncovered", "Real need", "uncovered"], ["hidden_objection_uncovered", "Hidden objection", "uncovered"],
+                 ["plan_pitched", "Plan explained", "done"], ["meeting_asked", "Meeting asked", "done"]]
+      .map(([k, l, yes]) => `<div class="field"><span class="k">${l}</span><span class="v ${s[k] ? "" : "none"}">${s[k] ? yes : "not yet"}</span><span>${s[k] ? '<span class="chip good">✓</span>' : ""}</span></div>`).join("");
+    const out = s.outcome && s.outcome !== "ongoing" ? `<div style="margin-top:10px"><span class="chip ${s.outcome === "meeting_booked" ? "good" : s.outcome === "follow_up" ? "warn" : "bad"}">${esc(s.outcome.replace(/_/g, " "))}</span></div>` : "";
+    $("meters").innerHTML = m; $("lead").innerHTML = chk + out; return;
   }
   $("meters").innerHTML = "";
   $("lead").innerHTML = (FIELDS[mode] || []).map(([k, l]) => {
@@ -215,21 +232,22 @@ function scorecardHTML(c) {
   const crit = Object.entries(j.scores || {}).map(([k, v]) => `<div class="crit"><div class="head"><span>${esc(k.replace(/_/g, " "))}</span>
       <span class="dots" aria-label="${v.score} of 5">${[1, 2, 3, 4, 5].map(i => `<i class="${i <= (v.score || 0) ? "on" : ""}"></i>`).join("")}</span></div>
       <q>${esc(v.evidence || "")}</q><div style="font-size:14px">${esc(v.comment || "")}</div></div>`).join("");
+  const nextP = j.next_practice ? `<div class="card"><h3>Practise next</h3><p style="margin:0;font-size:14px">${esc(j.next_practice)}</p></div>` : "";
   const imp = (j.improvements || []).map(i => `<li><b>${esc(i.at || "")}</b> instead of “${esc(i.instead_of || "")}” → try “${esc(i.try || "")}”</li>`).join("");
   const hr = c.hidden_reveal ? `<div class="card"><h3>What ${esc(c.hidden_reveal.persona)} was hiding</h3><div class="reveal">
-      <div><b>Budget:</b> ₹${(c.hidden_reveal.true_budget_inr || 0).toLocaleString("en-IN")} ${c.hidden_reveal.uncovered.budget_uncovered ? '<span class="chip good">uncovered</span>' : '<span class="chip bad">missed</span>'}</div>
+      <div><b>Their situation:</b> ${esc(c.hidden_reveal.situation || "")}</div>
       <div><b>Hidden objection:</b> ${esc(c.hidden_reveal.hidden_objection)} ${c.hidden_reveal.uncovered.hidden_objection_uncovered ? '<span class="chip good">uncovered</span>' : '<span class="chip bad">missed</span>'}</div>
       <div><b>Real need:</b> ${esc(c.hidden_reveal.real_need)} ${c.hidden_reveal.uncovered.real_need_uncovered ? '<span class="chip good">uncovered</span>' : '<span class="chip bad">missed</span>'}</div>
-      <div><b>Would buy if:</b> ${esc(c.hidden_reveal.buys_if)}</div></div></div>` : "";
+      <div><b>Would have agreed to a meeting if:</b> ${esc(c.hidden_reveal.agrees_if || c.hidden_reveal.buys_if || "")}</div></div></div>` : "";
   const fu = c.followup ? `<div class="card"><h3>WhatsApp follow-up ${c.followup.ready_to_send ? '<span class="chip good" style="text-transform:none;letter-spacing:0">ready to send</span>' : '<span class="chip warn" style="text-transform:none;letter-spacing:0">incomplete lead</span>'}</h3>
       <div class="wa">${esc(c.followup.text)}</div><p class="muted" style="font-size:12px;margin:8px 0 0">Drafted from the structured lead, not by the LLM, so it can't invent details. Sending needs a WhatsApp Business API account.</p></div>` : "";
   return `<div class="card"><div class="score-top">${donut(j.overall)}<div style="flex:1;min-width:240px">
-      <div class="label">QA scorecard · ${esc(c.mode.replace(/_/g, " "))}</div>
+      <div class="label">${c.mode === "trainer" ? "Your practice score" : "QA scorecard · " + esc(c.mode.replace(/_/g, " "))}</div>
       <div style="font-size:18px;font-weight:600;margin:2px 0">${esc((j.outcome || "–").replace(/_/g, " "))}</div>
       <div class="muted" style="font-size:14px">${esc(j.summary || j.error || "")}</div></div></div>
       <div class="tiles" style="margin-top:14px">${tiles.map(([k, v]) => `<div class="tile"><span>${k}</span><b>${v ?? "–"}</b></div>`).join("")}</div></div>
     ${hr}<div class="two"><div class="card"><h3>Rubric with evidence</h3>${crit || '<div class="muted">No rubric (judge unavailable).</div>'}</div>
-    <div style="display:grid;gap:16px;align-content:start">${imp ? `<div class="card"><h3>Say this instead</h3><ul class="clean">${imp}</ul></div>` : ""}${fu}</div></div>`;
+    <div style="display:grid;gap:16px;align-content:start">${imp ? `<div class="card"><h3>Say this instead</h3><ul class="clean">${imp}</ul></div>` : ""}${nextP}${fu}</div></div>`;
 }
 function auditHTML(a) {
   const badge = { verified: '<span class="chip good">✓ verified</span>', needs_review: '<span class="chip warn">⚠ needs review</span>',
@@ -247,7 +265,7 @@ function auditHTML(a) {
 const AUDIT_CHIP = { verified: '<span class="chip good">✓ audited</span>', needs_review: '<span class="chip warn">⚠ review</span>' };
 async function loadLibrary() {
   libCache = await fetch(`/api/calls?include_tests=${showTests}`).then(r => r.json());
-  const tabs = [["all", "All"], ["buyer_qualification", "Buyer qualification"], ["seller_pitch", "Seller pitch"], ["trainer", "Sales training"]];
+  const tabs = [["all", "All"], ["trainer", "Practice calls"], ["buyer_qualification", "AI agent: buyer"], ["seller_pitch", "AI agent: seller"]];
   $("libTabs").innerHTML = tabs.map(([k, l]) => `<button data-f="${k}" class="${libFilter === k ? "on" : ""}">${l} <span class="muted">${k === "all" ? libCache.length : libCache.filter(c => c.mode === k).length}</span></button>`).join("");
   $("libTabs").insertAdjacentHTML("beforeend", `<label class="muted" style="margin-left:auto;display:flex;gap:6px;align-items:center;font-size:14px;cursor:pointer">
       <input type="checkbox" id="showTests" ${showTests ? "checked" : ""}> Show test calls (simulated callers)</label>`);

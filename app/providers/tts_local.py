@@ -92,4 +92,4 @@ class LocalTTSStream(TTSStream):
 
 class LocalTTS(TTS):
     async def new_stream(self, voice_id: str, language: str = "hi") -> LocalTTSStream:
-        return LocalTTSStream(VOICE_MAP.get(voice_id, "hf_alpha"))
+        return LocalTTSStream(VOICE_MAP.get(voice_id.split(":")[-1], "hf_alpha"))     # "speaker:fallback" -> fallback

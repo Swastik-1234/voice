@@ -25,7 +25,7 @@ from app.agent import state as call_state
 from app.agent.entities import extract_quantities
 from app.agent.knowledge import keyterms, match_city
 from app.analysis.compliance import redact_record
-from app.agent.playbooks import Playbook, use_script
+from app.agent.playbooks import Playbook, call_ending_tags, use_script
 from app.config import settings
 from app.pipeline.recorder import Recorder
 from app.pipeline.turn import silence_budget_ms
@@ -757,8 +757,13 @@ class CallSession:
         tags, self.pending_tags = self.pending_tags, []
         for tag in tags:
             await self._event(tag.lower())
-        if "END_CALL" in tags or "HANDOFF" in tags:
-            await self.send_json({"type": "agent_hangup", "reason": tags[0].lower()})
+        last_said = next((m["content"] for m in reversed(self.history) if m["role"] == "assistant"), "")
+        ending = call_ending_tags(last_said, tags)
+        if ending:
+            if self.pb.id == "trainer":
+                self.pb.slots["outcome"] = {"MEETING_BOOKED": "meeting_booked", "FOLLOW_UP": "follow_up"}.get(ending[0], "hung_up")
+                await self.send_json({"type": "slots", "slots": self.pb.slots})
+            await self.send_json({"type": "agent_hangup", "reason": ending[0].lower()})
 
     # ------------------------------------------------------------------ barge-in
     async def _interrupt(self, reason: str):

@@ -137,7 +137,7 @@ class CartesiaTTS(TTS):
     async def new_stream(self, voice_id: str, language: str = "hi") -> CartesiaTTSStream:
         if self.ws is None or self.ws.state is not State.OPEN:
             await self.connect()
-        s = CartesiaTTSStream(self, voice_id, language)
+        s = CartesiaTTSStream(self, voice_id.split(":")[-1], language)     # "speaker:fallback" -> fallback
         self.streams[s.context_id] = s
         return s
 

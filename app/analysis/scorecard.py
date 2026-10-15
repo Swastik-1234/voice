@@ -9,20 +9,29 @@ rubric that selects training data for the model: one definition of "good call".
 from __future__ import annotations
 
 import json
+import re
 
 from app.analysis import followup, speech_metrics
 from app.providers.base import LLM
 
 RUBRICS = {
     "trainer": {
-        "who": "the HUMAN SALES REP (role 'user'). The customer (role 'assistant') is an AI persona.",
+        "who": "the HUMAN SALES TRAINEE (role 'user') cold-calling a supplier to pitch the basic monthly plan and get a "
+               "meeting. The supplier (role 'assistant') is an AI persona.",
+        # weights sum to 100; the call's goal (a meeting) and the pitch carry the most
         "criteria": {
-            "opening": "Introduced self/company, took permission, stated purpose crisply.",
-            "discovery": "Asked open, specific questions about the business, current lead sources, past experience, needs, budget BEFORE pitching.",
-            "active_listening": "Referred back to what the customer said; didn't ignore cues; no long monologues.",
-            "value_pitch": "Recommended ONE fitting package tied to the customer's stated need; benefits over features.",
-            "objection_handling": "Acknowledged, probed the real reason, answered with relevant value; no random discounts or pressure.",
-            "closing": "Asked for a concrete next step (payment link, meeting, callback time) and confirmed it.",
+            "opening": (10, "Greeted, introduced self and IndiaMART, asked if it is a good time, gave a one-line reason for calling."),
+            "discovery": (20, "QUESTIONS THE TRAINEE ASKED about the supplier's business, current enquiries/lead sources and "
+                              "past experience BEFORE pitching. Information the supplier volunteered unasked does not count."),
+            "pitch": (20, "Explained the basic monthly plan simply and ACCURATELY (price, benefits, minimum period), linked to "
+                          "what the supplier said; no invented programmes, numbers or promises (guaranteed orders, 100%). "
+                          "With a supplier who has no time, a one-line value hook plus deferring details to the meeting "
+                          "is the right pitch."),
+            "objection_handling": (20, "Acknowledged the objection, asked why, answered with relevant value; did not argue, "
+                                       "dodge the price, or hand out discounts."),
+            "meeting_ask": (20, "Clearly asked for a meeting or follow-up with a SPECIFIC day/time and confirmed it."),
+            "communication": (10, "Short turns, listened, did not talk over the supplier, polite, matched their language, "
+                                  "no jargon left unexplained."),
         },
     },
     "seller_pitch": {
@@ -59,15 +68,42 @@ def _fmt_transcript(rec: dict) -> str:
     return "\n".join(lines)
 
 
+def _criteria(mode: str) -> dict[str, tuple[int, str]]:
+    c = RUBRICS[mode]["criteria"]
+    return {k: (v if isinstance(v, tuple) else (100 // len(c), v)) for k, v in c.items()}
+
+
+def weighted_overall(mode: str, scores: dict) -> int | None:
+    """Overall = weighted mean of the 1-5 criterion scores, on 0-100. Computed here, not chosen by the LLM, so the
+    same rubric scores always give the same overall (judges are inconsistent at picking a single number)."""
+    crit = _criteria(mode)
+    got = [(w, scores[k]["score"]) for k, (w, _) in crit.items() if isinstance(scores.get(k), dict)
+           and isinstance(scores[k].get("score"), (int, float))]
+    if not got:
+        return None
+    return round(sum(w * (s - 1) / 4 for w, s in got) / sum(w for w, _ in got) * 100)
+
+
 async def judge(llm: LLM, rec: dict) -> dict:
     rubric = RUBRICS[rec["mode"]]
-    crit = "\n".join(f"- {k}: {v}" for k, v in rubric["criteria"].items())
+    crit = "\n".join(f"- {k} (weight {w}): {d}" for k, (w, d) in _criteria(rec["mode"]).items())
     hidden = ""
     if rec["mode"] == "trainer":
-        hidden = f"\nCustomer persona's HIDDEN info (the rep had to uncover it): {json.dumps(rec['context']['hidden'], ensure_ascii=False)}"
+        from app.agent.knowledge import plan_text
+        sp = speech_metrics.compute(rec)
+        hidden = (f"\nSupplier persona: {rec['context'].get('name')} ({rec['context'].get('label')}). "
+                  f"HIDDEN info the trainee had to uncover: {json.dumps(rec['context']['hidden'], ensure_ascii=False)}"
+                  f"\nTHE PLAN (facts the trainee should state correctly): {plan_text()}"
+                  f"\nMEASURED SPEECH (use these numbers in your feedback): trainee talk share "
+                  f"{sp.get('human_talk_ratio')}, longest trainee monologue {sp.get('longest_monologue_s')} s, "
+                  f"questions asked by trainee {sp.get('human_questions')}, interruptions by trainee {sp.get('barge_ins')}."
+                  f"\nCall outcome from the persona: {rec.get('slots', {}).get('outcome')}."
+                  f"\nWrite feedback TO the trainee (\"you\"), in simple English. Quote the TRAINEE's words as evidence.")
     msgs = [
         {"role": "system", "content": f"""You are a strict, fair sales-call QA auditor for IndiaMART. Evaluate {rubric['who']}
-Score each criterion 1-5 (5 = excellent). Every score needs EVIDENCE: a short exact quote with its [mm:ss] timestamp
+Score each criterion 1-5 (5 = excellent, good enough to use as a training example). If a criterion's situation never
+arose (e.g. the supplier raised no objection), give score null and say "not applicable". Be strict: booking a meeting
+with poor technique still earns low criterion scores. Every score needs EVIDENCE: a short exact quote with its [mm:ss] timestamp
 from the transcript, or "absent" if the behaviour never happened. Be specific and actionable, in simple English.{hidden}
 
 CRITERIA:
@@ -75,12 +111,33 @@ CRITERIA:
 
 Return JSON:
 {{"scores": {{"<criterion>": {{"score": 1-5, "evidence": "[mm:ss] quote", "comment": "..."}}}},
-  "overall": 0-100, "outcome": "converted|next_step_booked|stalled|lost|qualified|partially_qualified|escalated",
+  "overall": 0-100, "outcome": "meeting_booked|follow_up|hung_up|stalled|converted|next_step_booked|lost|qualified|partially_qualified|escalated",
   "strengths": ["..."], "improvements": [{{"at": "mm:ss", "instead_of": "...", "try": "..."}}],
-  "missed_opportunities": ["..."], "summary": "2 sentences"}}"""},
+  "missed_opportunities": ["..."], "summary": "2 sentences",
+  "next_practice": "one specific thing to practise on the next call"}}
+Give at most 3 improvements, the most important first, each anchored to a moment in the call."""},
         {"role": "user", "content": f"Final structured state: {json.dumps(rec['slots'], ensure_ascii=False)}\n\nTRANSCRIPT:\n{_fmt_transcript(rec)}"},
     ]
-    return await llm.complete_json(msgs, max_tokens=6000, reasoning="low")
+    # no reasoning mode: on Sarvam-105b it made this call time out (153 s) while reasoning-off returns in ~6 s;
+    # temperature 0 so the same call gets the same feedback
+    out = await llm.complete_json(msgs, max_tokens=3000, reasoning=None, temperature=0.0)
+    for k, v in list((out.get("scores") or {}).items()):
+        if not isinstance(v, dict):                             # judge sometimes flattens {"score": 4} to 4 or "4"
+            v = {"score": v, "evidence": "", "comment": ""}
+        if isinstance(v.get("score"), str):                     # "4", "4/5", "not applicable"
+            m = re.match(r"\s*(\d)", v["score"])
+            v["score"] = int(m.group(1)) if m else None
+        out["scores"][k] = v
+    if rec["mode"] == "trainer":
+        # discovery is about the trainee's questions: none asked -> at most 2/5, whatever the judge thought
+        sp = speech_metrics.compute(rec)
+        d = (out.get("scores") or {}).get("discovery")
+        if isinstance(d, dict) and isinstance(d.get("score"), (int, float)) and not sp.get("human_questions") and d["score"] > 2:
+            d["score"], d["comment"] = 2, (d.get("comment") or "") + " (Capped at 2: you asked no questions.)"
+    w = weighted_overall(rec["mode"], out.get("scores") or {})
+    if w is not None:
+        out["llm_overall"], out["overall"] = out.get("overall"), w
+    return out
 
 
 async def build(llm: LLM, rec: dict) -> dict:
@@ -92,8 +149,12 @@ async def build(llm: LLM, rec: dict) -> dict:
         card["judge"] = {"error": str(e)[:300]}
     card["followup"] = followup.draft(rec)
     if rec["mode"] == "trainer":
+        card["followup"] = None                     # no WhatsApp lead in a practice call
         card["hidden_reveal"] = {
-            "persona": rec["context"]["name"], **rec["context"]["hidden"],
-            "uncovered": {k: rec["slots"].get(k) for k in ("hidden_objection_uncovered", "budget_uncovered", "real_need_uncovered")},
+            "persona": rec["context"]["name"], "label": rec["context"].get("label"), **rec["context"]["hidden"],
+            "outcome": rec["slots"].get("outcome"),
+            "uncovered": {k: rec["slots"].get(k) for k in ("hidden_objection_uncovered", "real_need_uncovered",
+                                                           "plan_pitched", "meeting_asked")},
         }
+        card["weights"] = {k: w for k, (w, _) in _criteria("trainer").items()}
     return card

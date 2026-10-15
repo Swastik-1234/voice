@@ -93,7 +93,8 @@ async def index():
 
 @app.get("/api/modes")
 async def modes():
-    return {"modes": catalogue_of_modes(),
+    from app.agent.knowledge import BASIC_MONTHLY_PLAN
+    return {"modes": catalogue_of_modes(), "plan": BASIC_MONTHLY_PLAN,
             "providers": {"stt": settings.stt_provider, "llm": next((x for x in settings.talker.split(",")
                           if PROVIDER_STATUS.get(x) in (None, "ok", "on-device")), settings.talker.split(",")[0]),
                           "tts_effective": {"sarvam": "sarvam bulbul", "cartesia": "cartesia", "local": "kokoro (on-device)"}

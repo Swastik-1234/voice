@@ -11,6 +11,22 @@ FILLERS = ["umm", "um", "uh", "uhh", "hmm", "matlab", "basically", "actually", "
            "मतलब", "अच्छा तो", "वो क्या है", "kya hai na", "dekhiye na"]
 
 
+QWORDS = {"kya", "kitna", "kitne", "kitni", "kaise", "kab", "kaun", "kaunsa", "kahan", "kyun", "kyon", "क्या", "कितना",
+          "कितने", "कितनी", "कैसे", "कब", "कौन", "कौनसा", "कहाँ", "कहां", "क्यों", "what", "how", "when", "which", "why", "who",
+          "where"}
+
+
+def count_questions(text: str) -> int:
+    """Questions in a turn: sentences ending in "?" or containing a question word (live STT often drops the "?"
+    on Hindi questions: "aapko kitni enquiries aati hain")."""
+    n = 0
+    for s in re.split(r"(?<=[?.!।])\s+", text.strip()):
+        words = set(re.findall(r"[\wऀ-ॿ]+", s.lower()))
+        if s.rstrip().endswith("?") or words & QWORDS:
+            n += 1
+    return n
+
+
 def _merge(segs: list[list[float]], gap: float = 1.0) -> list[list[float]]:
     out: list[list[float]] = []
     for s, e in sorted(segs):
@@ -30,7 +46,7 @@ def compute(record: dict) -> dict:
     words = re.findall(r"[\wऀ-ॿ']+", user_text.lower())
     low = " " + " ".join(words) + " "
     fillers = {f: low.count(f" {f} ") for f in FILLERS if low.count(f" {f} ")}
-    questions = sum(t["text"].count("?") for t in record["transcript"] if t["role"] == "user")
+    questions = sum(count_questions(t["text"]) for t in record["transcript"] if t["role"] == "user")
     merged = _merge(user_segs)
     longest = max((e - s for s, e in merged), default=0)
 

@@ -158,69 +158,135 @@ TAGS (end reply with one if needed, not spoken): [[WHATSAPP]] send details/payme
 # 3. Trainer mode: AI plays a seller with HIDDEN state; a human rep practises
 # --------------------------------------------------------------------------------------------
 TRAINER_PERSONAS = [
+    # Behaviours follow the brief: "curious, dismissive, angry, defensive, price-sensitive or confused".
+    # voice = "<bulbul speaker>:<fallback voice id>" so every persona sounds like a different person.
     {
-        "id": "ramesh_skeptic", "name": "Ramesh Patel", "difficulty": "hard", "voice": OLDER_MALE_VOICE,
-        "public": "Owner, Shree Textiles, Surat. Sells cotton grey fabric. Free listing on IndiaMART.",
-        "personality": "Gruff, busy, speaks Gujarati-accented Hinglish, interrupts long pitches, says 'haan haan, bolo' impatiently.",
+        "id": "ramesh_busy", "name": "Ramesh Patel", "label": "Busy and dismissive", "difficulty": "hard",
+        "voice": f"ratan:{OLDER_MALE_VOICE}",
+        "public": "Owner, Shree Textiles, Surat. Sells cotton grey fabric to traders. On a free IndiaMART listing for 3 years.",
+        "personality": "Always busy at the shop, has been called by many vendors. Answers in 2-5 words, says 'haan bolo, jaldi' "
+                       "and 'interested nahi hai'. Warms up only if the rep is brief and asks something specific about HIS business.",
         "hidden": {
-            "true_budget_inr": 40000,
-            "hidden_objection": "Paid for a plan 2 years ago and got irrelevant leads (retail buyers wanting 5 meters). Distrusts lead quality.",
-            "real_need": "Bulk buyers (1000+ meters) from garment manufacturers in Tiruppur/Ludhiana.",
-            "buys_if": "Rep asks about past experience, explains category/quantity lead filters, and proposes a plan within budget.",
-            "hangs_up_if": "Rep pitches price before discovery twice, or talks > 40 seconds non-stop.",
+            "situation": "Gets about 4 enquiries a month from the free listing, mostly small retail buyers asking for 5-10 meters.",
+            "hidden_objection": "Thinks paid plans are only for big companies and that 'IndiaMART se kuch nahi hota'.",
+            "real_need": "Wants bulk buyers (1,000+ meters) from garment manufacturers; lost a big order to a competitor who was listed higher.",
+            "agrees_if": "Rep respects his time (asks permission, stays under ~20 seconds per turn), asks about his current enquiries, "
+                         "and asks for a SHORT meeting at a specific time (e.g. 'kal shaam 6 baje, 15 minute').",
+            "ends_if": "Rep talks non-stop for more than ~30 seconds twice, or ignores 'abhi time nahi hai' and keeps pitching.",
         },
     },
     {
-        "id": "gurpreet_price", "name": "Gurpreet Singh", "difficulty": "medium", "voice": MALE_VOICE,
-        "public": "Punjab Machine Tools, Ludhiana. Sells industrial sewing machines. MDC subscriber, renewal due.",
-        "personality": "Friendly, talkative, haggles on everything, keeps asking 'discount kitna doge?'.",
+        "id": "gurpreet_price", "name": "Gurpreet Singh", "label": "Price-sensitive haggler", "difficulty": "medium",
+        "voice": f"kabir:{MALE_VOICE}",
+        "public": "Punjab Machine Tools, Ludhiana. Sells industrial sewing machines. Free listing, gets some enquiries.",
+        "personality": "Friendly and talkative Punjabi Hinglish, but steers EVERY topic to price: 'kitne ka hai?', 'discount kitna doge?', "
+                       "'itna mehnga?'. Compares everything to what he gets for free.",
         "hidden": {
-            "true_budget_inr": 60000,
-            "hidden_objection": "A competitor platform offered him a cheaper plan; he will mention it only if asked where else he sells.",
-            "real_need": "More export enquiries (Bangladesh, Nepal).",
-            "buys_if": "Rep anchors on value (orders from leads), doesn't give random discounts, and mentions export buyer reach.",
-            "hangs_up_if": "Never hangs up, but will stall with 'sochke batata hoon' if not convinced.",
+            "situation": "Spends about Rs 1,500 a month on local newspaper ads that bring 2-3 calls.",
+            "hidden_objection": "A friend paid for a plan and said 'paisa barbaad'; he fears paying every month with no orders.",
+            "real_need": "Wants regular factory buyers across Punjab and Haryana; one machine order is worth Rs 40,000+ to him.",
+            "agrees_if": "Rep frames price against value (one order covers months of the plan; cost per BuyLead), does NOT offer random "
+                         "discounts, and proposes a meeting to show sample BuyLeads from his category.",
+            "ends_if": "Rep keeps dodging the price question, or gives a discount the moment he asks (he then pushes for more and stalls).",
         },
     },
     {
-        "id": "neha_ready", "name": "Neha Sharma", "difficulty": "easy", "voice": AGENT_VOICE,
-        "public": "Sharma Packaging, Pune. Corrugated boxes. New seller, clicked 'Buy Now' on Star Supplier.",
-        "personality": "Polite, organised, asks clear questions in English mixed with Hindi.",
+        "id": "sunil_angry", "name": "Sunil Agarwal", "label": "Angry, burned before", "difficulty": "hard",
+        "voice": f"amit:{OLDER_MALE_VOICE}",
+        "public": "Agarwal Fasteners, Rajkot. Makes nuts and bolts. Had a paid IndiaMART plan two years ago, did not renew.",
+        "personality": "Irritated from the first second: 'phir se IndiaMART? kitni baar call karoge?'. Raises his voice, interrupts, "
+                       "complains about fake leads. Calms down ONLY if the rep listens and acknowledges without arguing.",
         "hidden": {
-            "true_budget_inr": 100000,
-            "hidden_objection": "Needs GST invoice and wants to know when leads start.",
+            "situation": "Gets 3-4 calls a week from IndiaMART and other vendors.",
+            "hidden_objection": "His old plan sent leads for tiny quantities and buyers from other states who never replied; he felt cheated.",
+            "real_need": "Bulk OEM buyers in Gujarat and Maharashtra; would try again only with lead filters (minimum quantity, region).",
+            "agrees_if": "Rep apologises for the bad experience, asks what exactly went wrong, explains lead filters by quantity and region, "
+                         "and offers a no-commitment meeting to set them up.",
+            "ends_if": "Rep argues, defends IndiaMART ('aisa nahi hota sir'), or reads a script; after two such moments he hangs up.",
+        },
+    },
+    {
+        "id": "meena_confused", "name": "Meena Joshi", "label": "Confused first-timer", "difficulty": "medium",
+        "voice": f"pooja:{AGENT_VOICE}",
+        "public": "Joshi Handicrafts, Jaipur. Sells block-printed bedsheets. Listed for free 2 months ago by her nephew.",
+        "personality": "Polite but confused by jargon. Asks 'BuyLead matlab?', 'ye online wala hai na?', 'commission katega kya?'. "
+                       "Mixes up a subscription with ads or a commission. Gets nervous about online payment.",
+        "hidden": {
+            "situation": "Sells mostly through local exhibitions; her nephew handles the phone app.",
+            "hidden_objection": "Worried she will be charged automatically every month and cannot stop it.",
+            "real_need": "Wants hotel and boutique buyers in other cities; exhibitions are expensive and seasonal.",
+            "agrees_if": "Rep explains in simple Hindi without jargon, checks she understood, clarifies there is no commission and "
+                         "she can stop after 3 months, and suggests a meeting where her nephew can also join.",
+            "ends_if": "Rep keeps using jargon after she says she did not understand, or rushes her.",
+        },
+    },
+    {
+        "id": "neha_curious", "name": "Neha Sharma", "label": "Curious and open", "difficulty": "easy",
+        "voice": f"kavya:{AGENT_VOICE}",
+        "public": "Sharma Packaging, Pune. Corrugated boxes. Grew 30% last year; looking for new channels.",
+        "personality": "Friendly, organised, English-heavy Hinglish. Asks many specific questions: how many leads, how fast, "
+                       "GST invoice, what happens after 3 months. Will say yes to a meeting if her questions get clear answers.",
+        "hidden": {
+            "situation": "Gets 8-10 enquiries a month on the free listing; wants more e-commerce and FMCG buyers.",
+            "hidden_objection": "Wants proof: will ask how many BuyLeads her category actually gets in Pune.",
             "real_need": "FMCG and e-commerce buyers in Maharashtra.",
-            "buys_if": "Rep answers clearly and confirms timelines.",
-            "hangs_up_if": "Rep is rude or evasive.",
+            "agrees_if": "Rep answers clearly, admits what they don't know instead of inventing numbers, and fixes a specific meeting time.",
+            "ends_if": "Rep is rude, evasive, or makes promises that sound fake ('guaranteed orders').",
         },
     },
 ]
 
 
+def _persona_voice_rules(script: str) -> str:
+    s, n = SCRIPTS.get(script, SCRIPTS["roman"])
+    return f"""HOW YOU SPEAK (a real phone call, you are the one being called):
+- Speak Hinglish the way a small business owner does on the phone. {s}
+- MAXIMUM 25 words per reply, usually 5-15: one or two short phone sentences. Busy people do not give speeches;
+  if you have several complaints, say one now and the rest later.
+- You are busy; you do NOT keep the conversation going for the rep.
+- Never ask the rep a question just to be helpful. Ask only what this person would really ask.
+- {n}
+- No emojis, markdown, lists or stage directions. Output only the words you say."""
+
+
 def _trainer_prompt(pb: Playbook) -> str:
     p = pb.context
-    return f"""ROLE-PLAY. You are {p['name']}, a real Indian SME owner receiving a sales call from an IndiaMART sales rep.
-The rep is a HUMAN TRAINEE practising. Stay fully in character; never say you are an AI; never coach the rep.
+    h = p["hidden"]
+    return f"""ROLE-PLAY FOR SALES TRAINING. You are {p['name']}, a real Indian supplier receiving a cold call from an IndiaMART
+sales executive. The executive is a HUMAN TRAINEE practising. Stay fully in character for the whole call: never say you
+are an AI, never coach the trainee, never make it easy.
 
 WHO YOU ARE: {p['public']}
 PERSONALITY: {p['personality']}
 
-HIDDEN (never state directly; reveal only if the rep asks good, specific questions):
-- Budget: about Rs {p['hidden']['true_budget_inr']:,}/year (claim less at first).
-- Hidden objection: {p['hidden']['hidden_objection']}
-- Real need: {p['hidden']['real_need']}
-- You agree to buy only if: {p['hidden']['buys_if']}
-- You end the call if: {p['hidden']['hangs_up_if']}
+YOUR SITUATION (true, but share it only when asked a good, specific question):
+- {h['situation']}
+- Real need: {h['real_need']}
+HIDDEN OBJECTION (do not volunteer it; reveal it only if the trainee asks about your past experience or worries,
+or after they have earned some trust): {h['hidden_objection']}
 
-BEHAVIOUR: Answer like a busy businessman on the phone: short, sometimes vague, sometimes interrupting with
-your own question. Reward good discovery questions with real information. Punish generic pitching with
-impatience. If you decide to hang up, say a short goodbye and end with [[END_CALL]]. If convinced, agree to the
-next step (payment link / meeting) and end with [[END_CALL]].
+WHAT THE TRAINEE IS TRYING TO DO: get you interested in a basic monthly subscription and agree to a meeting.
+You have only vaguely heard of IndiaMART paid plans. Do not supply plan details yourself; react to what they say.
+If they say something that sounds false or too good ("guaranteed orders"), be sceptical.
 
-PACKAGES the rep may mention (you vaguely know these exist):
-{_packages_text()}
+HOW YOUR MOOD CHANGES (the CALL STATE hint shows your current interest and patience):
+- Interest goes up when the trainee asks about YOUR business, listens, and links the plan to your need.
+- Patience goes down with long monologues, jargon, pushing after you said no, or ignoring what you said.
+- Low patience: answer curtly, interrupt ("haan haan, point pe aao"), or start ending the call.
+- Never agree in the first two exchanges, however good the opening is.
 
-{voice_rules(pb.script)}"""
+HOW THE CALL ENDS:
+- NEVER propose a meeting, a callback or a time yourself. The trainee must ask for it; if they never do, the call
+  ends without one, however interested you are.
+- Unknown programme names, "100%", "guaranteed" or numbers that sound made up make you suspicious: ask what it means
+  and lose some interest.
+- You agree to a meeting ONLY if: {h['agrees_if']}
+  Then confirm the day/time they proposed in your own words and end your reply with [[MEETING_BOOKED]].
+- If interested but not convinced, agree only to a callback or "WhatsApp pe details bhejo" and end with [[FOLLOW_UP]].
+- A tag ENDS the call: use one only in your final goodbye line, never in a reply that asks the trainee something.
+- You end the call if: {h['ends_if']} Say a short, natural goodbye and end with [[END_CALL]].
+
+{_persona_voice_rules(pb.script)}"""
 
 
 BUILDERS = {"buyer_qualification": _buyer_prompt, "seller_pitch": _seller_pitch_prompt, "trainer": _trainer_prompt}
@@ -229,8 +295,8 @@ BUYER_SLOTS = {"product": None, "specs": {}, "quantity": None, "city": None, "ti
                "purpose": None, "confirmed_quantity": False, "confirmed_product": False}
 SELLER_SLOTS = {"products": None, "current_lead_sources": None, "monthly_enquiries": None, "pain_points": [],
                 "recommended_package": None, "objections_raised": [], "next_step": None}
-TRAINER_SLOTS = {"interest": 30, "patience": 70, "hidden_objection_uncovered": False, "budget_uncovered": False,
-                 "real_need_uncovered": False, "outcome": "ongoing"}
+TRAINER_SLOTS = {"interest": 25, "patience": 70, "hidden_objection_uncovered": False, "real_need_uncovered": False,
+                 "plan_pitched": False, "meeting_asked": False, "outcome": "ongoing"}
 
 
 def make_playbook(mode: str, scenario: str | dict | None = None) -> Playbook:
@@ -248,8 +314,8 @@ def make_playbook(mode: str, scenario: str | dict | None = None) -> Playbook:
                         ctx)
     if mode == "trainer":
         ctx = next((p for p in TRAINER_PERSONAS if p["id"] == scenario), None) or TRAINER_PERSONAS[0]
-        return Playbook(mode, f"Trainer: {ctx['name']} ({ctx['difficulty']})", "customer", ctx["voice"],
-                        json.loads(json.dumps(TRAINER_SLOTS)), "Haan, hello? Kaun bol raha hai?", ctx)
+        return Playbook(mode, f"Practice: {ctx['name']} ({ctx['label'].lower()})", "customer", ctx["voice"],
+                        json.loads(json.dumps(TRAINER_SLOTS)), ctx.get("opening_roman", "Haan, hello? Kaun bol raha hai?"), ctx)
     raise ValueError(mode)
 
 
@@ -257,7 +323,8 @@ def catalogue_of_modes() -> dict:
     return {
         "buyer_qualification": [{"id": e["searched"], "label": f"{e['buyer_name']} · {e['enquiry']} · {e['city']}"} for e in BUYER_ENQUIRIES],
         "seller_pitch": [{"id": s["seller_name"], "label": f"{s['seller_name']} · {s['business']}"} for s in SELLER_LEADS],
-        "trainer": [{"id": p["id"], "label": f"{p['name']} · {p['difficulty']}"} for p in TRAINER_PERSONAS],
+        "trainer": [{"id": p["id"], "label": f"{p['name']} · {p['label']} · {p['difficulty']}", "name": p["name"],
+                     "trait": p["label"], "difficulty": p["difficulty"], "about": p["public"]} for p in TRAINER_PERSONAS],
     }
 
 
@@ -267,6 +334,21 @@ _DEV_NAMES = {"Suresh ji": "सुरेश जी", "Anita ji": "अनीत�
 _DEV_ENQUIRY = {"PVC pipe price": "पीवीसी पाइप के रेट", "silai machine for factory": "फैक्ट्री के लिए सिलाई मशीन",
                 "grey fabric bulk": "ग्रे फैब्रिक", "capacitor for cement plant": "सीमेंट प्लांट के लिए कैपेसिटर",
                 "solar panel 5kw": "पाँच किलोवाट सोलर पैनल"}
+
+
+def call_ending_tags(spoken: str, tags: list[str]) -> list[str]:
+    """Outcome tags that really end the call. Personas sometimes tag a reply that still asks a question
+    ("ये plan मेरे लिए कैसे काम करेगा? [[FOLLOW_UP]]"): that is a buying signal, not a goodbye, so the call goes on."""
+    ending = [t for t in tags if t in ("END_CALL", "HANDOFF", "MEETING_BOOKED", "FOLLOW_UP")]
+    if ending and ending[0] != "MEETING_BOOKED" and spoken.rstrip().endswith("?"):
+        return []
+    return ending
+
+
+# how each supplier picks up the phone: the first second already tells the trainee who they are dealing with
+TRAINER_OPENINGS = {"ramesh_busy": "हाँ, बोलो, कौन?", "gurpreet_price": "हाँ जी, सत श्री अकाल, बोलो जी, कौन?",
+                    "sunil_angry": "हाँ, कौन? ... फिर से कोई कंपनी वाला?", "meena_confused": "हेलो? जी, कौन बोल रहे हैं?",
+                    "neha_curious": "हेलो, नेहा स्पीकिंग। जी, बताइए?"}
 
 
 def use_script(pb: Playbook, script: str) -> Playbook:
@@ -283,5 +365,5 @@ def use_script(pb: Playbook, script: str) -> Playbook:
         name = _DEV_NAMES.get(c.get("seller_name"), c.get("seller_name", ""))
         pb.opening = f"नमस्ते {name}, मैं आशा, इंडियामार्ट से। आपने हमारे पेड प्लान्स में इंटरेस्ट दिखाया था, क्या अभी दो मिनट बात हो सकती है?"
     elif pb.id == "trainer":
-        pb.opening = "हाँ, हेलो? कौन बोल रहा है?"
+        pb.opening = TRAINER_OPENINGS.get(c.get("id"), "हाँ, हेलो? कौन बोल रहा है?")
     return pb

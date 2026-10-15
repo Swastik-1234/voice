@@ -82,10 +82,12 @@ explicitly agreed to a read-back), confirmed_product.""",
     "seller_pitch": """Update the seller sales JSON. Fields: products, current_lead_sources, monthly_enquiries, pain_points (list),
 recommended_package, objections_raised (list of: price_too_high, bad_lead_quality_before, no_time_busy,
 already_on_other_platform, need_to_think_discuss_partner, send_details_on_whatsapp), next_step.""",
-    "trainer": """You are scoring how the CUSTOMER persona (assistant role) feels about the sales rep (user role).
-Fields: interest (0-100), patience (0-100), hidden_objection_uncovered (bool), budget_uncovered (bool),
-real_need_uncovered (bool), outcome ("ongoing" | "converted" | "hung_up" | "stalled").
-Raise interest for good discovery and relevant value; drop patience for long monologues, early price pitch, ignoring what was said.""",
+    "trainer": """You track how the SUPPLIER persona (assistant role) feels about the sales trainee (user role) on a practice
+call. Fields: interest (0-100), patience (0-100), hidden_objection_uncovered (bool: the trainee got the supplier to say
+their hidden objection), real_need_uncovered (bool), plan_pitched (bool: the trainee explained the basic monthly plan),
+meeting_asked (bool: the trainee clearly asked for a meeting/visit), outcome ("ongoing"|"meeting_booked"|"follow_up"|"hung_up").
+Raise interest for questions about the supplier's business, listening, and value tied to their need. Drop patience for
+long monologues (>30 s), jargon, pushing after a no, arguing, or ignoring what the supplier said. Change by 5-20 per turn.""",
 }
 
 
@@ -142,6 +144,8 @@ async def update(llm: LLM, pb: Playbook, history: list[dict]) -> dict:
         slots.pop("quantity")
         slots.pop("confirmed_quantity", None)
     for k in pb.slots:
+        if k == "outcome" and pb.slots.get("outcome") not in (None, "ongoing"):
+            continue                    # set by the persona's own [[MEETING_BOOKED]]/[[END_CALL]]: that is ground truth
         if k in slots and slots[k] not in (None, "", [], {}):
             pb.slots[k] = slots[k]
     return out

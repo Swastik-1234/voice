@@ -70,6 +70,30 @@ SELLER_PACKAGES = [  # illustrative
      "highlights": ["top placement in city+category", "max BuyLeads", "premium support"]},
 ]
 
+# ASSUMED details of the plan trainees pitch (the brief says to make plausible ones up and state them).
+BASIC_MONTHLY_PLAN = {
+    "name": "IndiaMART Basic Monthly (assumed)",
+    "price": "Rs 2,999 per month + 18% GST, billed monthly; minimum 3 months, then cancel any month",
+    "benefits": [
+        "listed ABOVE free sellers in category and city search",
+        "about 30 BuyLeads a month: fresh buyer requirements you can contact directly",
+        "instant enquiry alerts on the IndiaMART app and WhatsApp",
+        "'Verified Supplier' badge after a GST and document check",
+        "catalogue of up to 50 products with photos and prices",
+    ],
+    "suits": "small manufacturers and traders getting fewer than 10 useful enquiries a month on a free listing",
+    "not_for": "exporters needing global reach or sellers wanting top-of-page placement (higher annual plans)",
+    "meeting": "a 20-minute visit or video call with the area sales manager to set up the catalogue and lead filters",
+    "lead_filters": "BuyLead preferences by category, city/state and minimum order quantity",
+}
+
+
+def plan_text() -> str:
+    p = BASIC_MONTHLY_PLAN
+    return (f"{p['name']}: {p['price']}. Benefits: " + "; ".join(p["benefits"]) + f". Suits {p['suits']}. "
+            f"Not for {p['not_for']}. Lead filters: {p['lead_filters']}. The next step is {p['meeting']}.")
+
+
 OBJECTIONS = {
     "price_too_high": "Acknowledge, then reframe as cost per lead/order: e.g. 20 BuyLeads a week ~ 1000 a year; one converted order often covers the year. Offer the smaller plan instead of discounting.",
     "bad_lead_quality_before": "Empathise, ask which category and what went wrong. Explain lead filtering by category/city/quantity and buyer verification; offer to set lead preferences together.",
