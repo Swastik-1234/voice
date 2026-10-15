@@ -16,8 +16,8 @@ from app.providers.base import LLM
 
 RUBRICS = {
     "trainer": {
-        "who": "the HUMAN SALES TRAINEE (role 'user') cold-calling a supplier to pitch the basic monthly plan and get a "
-               "meeting. The supplier (role 'assistant') is an AI persona.",
+        "who": "the HUMAN SALES TRAINEE (lines marked TRAINEE) cold-calling a supplier to pitch the basic monthly plan and "
+               "get a meeting. The SUPPLIER is an AI persona. Judge ONLY the trainee and quote ONLY TRAINEE lines.",
         # weights sum to 100; the call's goal (a meeting) and the pitch carry the most
         "criteria": {
             "opening": (10, "Greeted, introduced self and IndiaMART, asked if it is a good time, gave a one-line reason for calling."),
@@ -60,12 +60,31 @@ RUBRICS = {
 
 
 def _fmt_transcript(rec: dict) -> str:
+    # In a role-play "user"/"assistant" is ambiguous: a judge quoted the SUPPLIER's line as the trainee's evidence.
+    names = {"user": "TRAINEE", "assistant": "SUPPLIER"} if rec["mode"] == "trainer" else {}
     lines = []
     for t in rec["transcript"]:
         mm, ss = divmod(int(t["t_start"]), 60)
         flag = " [interrupted]" if t.get("interrupted") else ""
-        lines.append(f"[{mm:02d}:{ss:02d}] {t['role']}: {t['text']}{flag}")
+        lines.append(f"[{mm:02d}:{ss:02d}] {names.get(t['role'], t['role'])}: {t['text']}{flag}")
     return "\n".join(lines)
+
+
+def check_evidence(rec: dict, scores: dict) -> list[str]:
+    """Criteria whose quoted evidence is not the trainee's own words (LLM judges misattribute quotes)."""
+    from rapidfuzz import fuzz
+    trainee = [t["text"] for t in rec["transcript"] if t["role"] == "user"]
+    supplier = [t["text"] for t in rec["transcript"] if t["role"] != "user"]
+    bad = []
+    for k, v in scores.items():
+        q = re.sub(r"^\s*\[\d+:\d+\]\s*(TRAINEE|SUPPLIER|user|assistant)?:?\s*", "", (v or {}).get("evidence") or "").strip()
+        if len(q) < 6 or q.lower() == "absent":
+            continue
+        best_t = max((fuzz.partial_ratio(q, x) for x in trainee), default=0)
+        best_s = max((fuzz.partial_ratio(q, x) for x in supplier), default=0)
+        if best_s > best_t and best_s >= 80:
+            bad.append(k)
+    return bad
 
 
 def _criteria(mode: str) -> dict[str, tuple[int, str]]:
@@ -103,14 +122,14 @@ async def judge(llm: LLM, rec: dict) -> dict:
         {"role": "system", "content": f"""You are a strict, fair sales-call QA auditor for IndiaMART. Evaluate {rubric['who']}
 Score each criterion 1-5 (5 = excellent, good enough to use as a training example). If a criterion's situation never
 arose (e.g. the supplier raised no objection), give score null and say "not applicable". Be strict: booking a meeting
-with poor technique still earns low criterion scores. Every score needs EVIDENCE: a short exact quote with its [mm:ss] timestamp
+with poor technique still earns low criterion scores. Every score needs EVIDENCE: a short exact quote (at most 12 words) with its [mm:ss] timestamp
 from the transcript, or "absent" if the behaviour never happened. Be specific and actionable, in simple English.{hidden}
 
 CRITERIA:
 {crit}
 
 Return JSON:
-{{"scores": {{"<criterion>": {{"score": 1-5, "evidence": "[mm:ss] quote", "comment": "..."}}}},
+{{"scores": {{"<criterion>": {{"score": 1-5 or null, "evidence": "[mm:ss] quote", "comment": "one sentence"}}}},
   "overall": 0-100, "outcome": "meeting_booked|follow_up|hung_up|stalled|converted|next_step_booked|lost|qualified|partially_qualified|escalated",
   "strengths": ["..."], "improvements": [{{"at": "mm:ss", "instead_of": "...", "try": "..."}}],
   "missed_opportunities": ["..."], "summary": "2 sentences",
@@ -120,7 +139,7 @@ Give at most 3 improvements, the most important first, each anchored to a moment
     ]
     # no reasoning mode: on Sarvam-105b it made this call time out (153 s) while reasoning-off returns in ~6 s;
     # temperature 0 so the same call gets the same feedback
-    out = await llm.complete_json(msgs, max_tokens=3000, reasoning=None, temperature=0.0)
+    out = await llm.complete_json(msgs, max_tokens=6000, reasoning=None, temperature=0.0)
     for k, v in list((out.get("scores") or {}).items()):
         if not isinstance(v, dict):                             # judge sometimes flattens {"score": 4} to 4 or "4"
             v = {"score": v, "evidence": "", "comment": ""}
@@ -134,6 +153,25 @@ Give at most 3 improvements, the most important first, each anchored to a moment
         d = (out.get("scores") or {}).get("discovery")
         if isinstance(d, dict) and isinstance(d.get("score"), (int, float)) and not sp.get("human_questions") and d["score"] > 2:
             d["score"], d["comment"] = 2, (d.get("comment") or "") + " (Capped at 2: you asked no questions.)"
+    for v in (out.get("scores") or {}).values():
+        if isinstance(v.get("score"), (int, float)):
+            v["score"] = max(1, min(5, round(v["score"])))
+    if rec["mode"] == "trainer":
+        bad = check_evidence(rec, out.get("scores") or {})
+        if bad:
+            # one targeted retry: re-score only those criteria, quoting the trainee
+            fix = await llm.complete_json(msgs + [
+                {"role": "assistant", "content": json.dumps({"scores": {k: out["scores"][k] for k in bad}}, ensure_ascii=False)},
+                {"role": "user", "content": f"These criteria quoted SUPPLIER lines as evidence: {', '.join(bad)}. Re-score ONLY "
+                                            "them, judging the trainee and quoting ONLY TRAINEE lines (or \"absent\"). "
+                                            'Return JSON {"scores": {...}}.'}],
+                max_tokens=1500, reasoning=None, temperature=0.0)
+            for k, v in ((fix or {}).get("scores") or {}).items():
+                if k in bad and isinstance(v, dict) and isinstance(v.get("score"), (int, float)):
+                    v["score"] = max(1, min(5, round(v["score"])))
+                    out["scores"][k] = v
+            bad = check_evidence(rec, out.get("scores") or {})
+        out["evidence_misattributed"] = bad
     w = weighted_overall(rec["mode"], out.get("scores") or {})
     if w is not None:
         out["llm_overall"], out["overall"] = out.get("overall"), w

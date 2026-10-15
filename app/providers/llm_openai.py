@@ -80,10 +80,12 @@ class RateLimiter:
             cls._limiters[provider] = cls(rpm)
         return cls._limiters[provider]
 
-    async def wait(self):
+    async def wait(self, urgent: bool = False):
+        """urgent (a caller is waiting for this reply): go now and push background work back instead. Measured on a
+        practice call: with the mood tracker on the same provider, voice replies queued up to 1.7 s behind it."""
         async with self.lock:
             now = time.monotonic()
-            delay = self.next_at - now
+            delay = 0.0 if urgent else self.next_at - now
             self.next_at = max(now, self.next_at) + self.interval
         if delay > 0:
             await asyncio.sleep(delay)
@@ -98,9 +100,9 @@ class OpenAICompatLLM(LLM):
         self.name = f"{provider}:{model}"
         self.limiter = RateLimiter.for_provider(provider)
 
-    async def _pace(self):
+    async def _pace(self, urgent: bool = False):
         if self.limiter:
-            await self.limiter.wait()
+            await self.limiter.wait(urgent)
 
     async def complete(self, messages, temperature: float = 0.7, max_tokens: int = 300, reasoning: str | None = None,
                        timeout: float = 30.0) -> str:
@@ -119,7 +121,7 @@ class OpenAICompatLLM(LLM):
 
     async def stream(self, messages, temperature: float = 0.6, max_tokens: int = 220,
                      first_token_timeout: float = 8.0) -> AsyncIterator[str]:
-        await self._pace()
+        await self._pace(urgent=True)          # streaming = a live voice turn
         resp = await asyncio.wait_for(self.client.chat.completions.create(
             model=self.model, messages=messages, stream=True, temperature=temperature, max_tokens=max_tokens,
             extra_body=extra_for(self.provider, self.model)), first_token_timeout)

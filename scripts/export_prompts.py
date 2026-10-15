@@ -47,6 +47,10 @@ CHANGES = """## What changed along the way, and why
 5. *Evidence must quote the trainee with a timestamp*; at most three improvements, most important first, each with
    "instead of / try"; plus one thing to practise next. Long lists of advice were not actionable.
 6. *Reasoning mode off*: with Sarvam-105b's reasoning on, the scorecard timed out (153 s); off, it returns in ~6 s.
+7. *TRAINEE / SUPPLIER labels and an evidence check*: a judge quoted the supplier's words as the trainee's evidence;
+   lines are now labelled by role, quotes are verified in code, and misattributed criteria are re-scored once.
+8. *Shorter quotes, bigger budget*: long Devanagari quotes used up the output budget and the scorecard came back with
+   scores but no summary or advice. Quotes are capped at 12 words and comments at one sentence.
 """
 
 

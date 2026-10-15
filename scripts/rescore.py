@@ -7,7 +7,9 @@ from app.providers import make_judge_llm
 
 async def main(cid):
     rec = json.loads((settings.calls_dir / f"{cid}.json").read_text())
-    card = await scorecard.build(make_judge_llm(), rec)
+    from app.providers.llm_openai import chain
+    llm = make_judge_llm() if settings.allow_paid_batch else chain(settings.gym_judge_llm, max_retries=2)
+    card = await scorecard.build(llm, rec)
     (settings.calls_dir / f"{cid}.score.json").write_text(json.dumps(card, ensure_ascii=False, indent=2))
     j = card["judge"]
     print("overall", j.get("overall"), "| outcome", j.get("outcome"), "|", j.get("summary"))

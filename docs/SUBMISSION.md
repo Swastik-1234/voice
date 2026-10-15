@@ -47,6 +47,9 @@ so the real numbers can be dropped in without touching prompts.
 * **A consistent evaluator:** the overall score is computed in code from the rubric scores (weights above), not
   chosen by the LLM. It runs at temperature 0, with the plan facts (so wrong prices or "guaranteed orders" are
   caught) and the measured speech numbers. Discovery is capped at 2/5 if the trainee asked no questions.
+  The transcript it reads labels lines TRAINEE / SUPPLIER (with "user/assistant" a judge quoted the supplier's
+  line as the trainee's evidence). A code check verifies that every quoted line is the trainee's, and re-scores
+  once if not.
 
 ## 3. Platform and tools
 
@@ -89,8 +92,8 @@ It also makes the persona's mood, hidden state and outcome tags first-class inst
 | Metric | How collected | Ready when |
 |---|---|---|
 | Evaluator agrees with senior trainers | 50 practice calls scored blind by 2-3 senior trainers and by the AI | Spearman ≥ 0.7 and within ±10 points on ≥ 70% of calls; the AI is not systematically kinder or harsher |
-| Evaluator separates skill | Simulated strong vs weak trainees on every persona (`python -m gym.trainer_sim`) | Clear gap on every persona (today: see table below) |
-| Personas are fair, not pushovers | Same simulation: expert trainees should usually get a meeting, weak ones rarely | Expert ≥ 60% meetings, weak ≤ 20% |
+| Evaluator separates skill | Simulated expert vs weak trainees on every persona (`python -m gym.trainer_sim`) | Gap ≥ 25 points (today: 57.8 vs 17.9, see §6) |
+| Personas are fair, not pushovers | Same simulation: expert trainees should usually get a meeting, weak ones rarely | Expert ≥ 60% meetings, weak ≤ 20% (today: 60% vs 0%) |
 | Persona realism | Senior executives listen to recordings: "could this be a real supplier?" (1-5) | ≥ 4/5 average; no persona below 3.5 |
 | Stays in character | Automatic check: no "as an AI", no coaching, no plan details volunteered | 0 leaks in 100 calls |
 | Feedback evidence is real | Automatic check: every quoted line exists in the transcript | ≥ 98% |
@@ -119,7 +122,8 @@ an area sales manager is the right first-call goal; IndiaMART can supply real pl
   and the rubric weights on them.
 - **The evaluator is an LLM.** It can be lenient. A weak call that booked a meeting with easy Neha scored 72 before
   we tightened the rubric and the persona. Code-side rules (computed overall, discovery cap, plan facts) reduce
-  but don't remove this. It needs calibration against senior trainers before scores carry weight.
+  but don't remove this. The same call can score differently on a rerun (we saw ±8 points). It needs calibration
+  against senior trainers before scores carry weight.
 - **Persona drift:** an LLM persona can get too agreeable or too harsh within one call. The mood tracker and
   explicit conditions help; the simulation runs before each prompt change are the regression test.
 - **Speech:**
@@ -132,8 +136,39 @@ an area sales manager is the right first-call goal; IndiaMART can supply real pl
   so it's a natural next step.
 - **Single-session personas:** the same persona reacts the same way next time, so trainees could memorise it.
   Next: randomise hidden details per call.
-- **Free-tier limits:** the background mood tracker and simulated trainees fall back from Groq to Sarvam when
-  Groq's daily quota runs out; production would use paid quotas.
+- **Provider quotas:** the prototype runs on prepaid/free tiers. A round of simulations once exhausted the Sarvam
+  credit, and live calls then fell back to Groq (replies) and the on-device Kokoro voice (non-Indian accent). Batch
+  jobs now default to Groq and use paid credit only with `ALLOW_PAID_BATCH=1`. Production would use paid quotas
+  with per-environment budgets and alerts.
+- **Evaluator model matters:** with Sarvam unavailable, the fallback judge (Groq) is harsher and less careful about
+  whose words it quotes. The evidence check catches misattribution, but its scores are not interchangeable with
+  Sarvam's. A production deployment should pin one evaluator model and recalibrate when changing it.
 
 ## 6. Results so far (simulated trainees; production personas and evaluator)
-SIM_RESULTS_PLACEHOLDER
+Command: `python -m gym.trainer_sim --levels expert,weak --reps 2`. The trainee is an LLM: "expert" knows the
+standard playbook for each reaction type (respect time, apologise, frame price, simplify, admit unknowns, ask for a
+specific time); "weak" makes typical first-week mistakes (pitches immediately, long jargon-heavy turns, argues,
+dodges or discounts price, vague close). It never sees the persona's hidden information.
+
+| Persona | Expert: outcomes (score) | Weak: outcomes (score) |
+|---|---|---|
+| Ramesh, busy and dismissive (hard) | meeting (68); simulated trainee quit after 1 turn (4) | brushed off (28); hung up (0) |
+| Gurpreet, price-sensitive (medium) | meeting (95); meeting (70) | brushed off (25); brushed off (18) |
+| Sunil, angry, burned before (hard) | meeting (78); meeting (55) | brushed off (15); brushed off (25) |
+| Meena, confused first-timer (medium) | brushed off (55); brushed off (15) | brushed off (15); brushed off (15) |
+| Neha, curious (easy) | meeting (78); brushed off (60) | brushed off (20); brushed off (18) |
+| **All** | **6/10 meetings, mean 57.8** | **0/10 meetings, mean 17.9** |
+
+What the simulation caught and fixed along the way (each was a real defect):
+1. The persona tagged a reply as the end of the call while still asking a buying question ("ये plan मेरे लिए कैसे
+   काम करेगा?"), so it ended calls that were going well. Now tags on a question, or a "hang-up" without any closing
+   words, are ignored in code.
+2. Easy Neha proposed the meeting time herself to a weak trainee who had invented a "GrowKaro programme". Personas
+   now never offer a meeting and become suspicious of made-up programmes and "100%" claims.
+3. The evaluator gave 5/5 discovery to a trainee who asked no questions, and penalised an expert for not pitching
+   to a supplier with no time. The rubric now counts only the trainee's own questions (capped in code), treats a
+   one-line hook as the right pitch for a busy supplier, and marks criteria that never arose as not applicable.
+4. With reasoning mode on, the evaluator timed out (153 s); off, ~6 s.
+
+Caveat: these are simulated trainees, two calls per cell; outcomes vary from run to run. Real validation needs the
+senior-trainer agreement study in §4 and IndiaMART's recordings.

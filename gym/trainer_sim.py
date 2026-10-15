@@ -109,10 +109,10 @@ async def run_one(persona: dict, level: str, talker, trainee_llm, state_llm, jud
 
 async def main(a):
     personas = [p for p in TRAINER_PERSONAS if a.personas == "all" or p["id"] in a.personas.split(",")]
-    talker = chain(settings.talker, max_retries=6)
+    talker = chain(settings.talker if settings.allow_paid_batch else settings.gym_talker_llm, max_retries=6)
     trainee_llm = chain(a.trainee, max_retries=6)
     state_llm = chain(a.state, max_retries=6)
-    judge_llm = make_judge_llm()
+    judge_llm = make_judge_llm() if settings.allow_paid_batch else chain(settings.gym_judge_llm, max_retries=2)
     sem = asyncio.Semaphore(a.concurrency)
 
     async def guarded(p, lv):
@@ -148,6 +148,6 @@ if __name__ == "__main__":
     ap.add_argument("--max-turns", type=int, default=9)
     ap.add_argument("--concurrency", type=int, default=2)
     ap.add_argument("--reps", type=int, default=1, help="calls per persona per level (outcomes vary run to run)")
-    ap.add_argument("--trainee", default="groq:qwen/qwen3.8-27b,groq:openai/gpt-oss-120b,sarvam:sarvam-105b")
-    ap.add_argument("--state", default="groq:qwen/qwen3.8-27b,sarvam:sarvam-105b")
+    ap.add_argument("--trainee", default="groq:qwen/qwen3.8-27b,groq:openai/gpt-oss-120b")
+    ap.add_argument("--state", default="groq:qwen/qwen3.8-27b,groq:openai/gpt-oss-120b")
     asyncio.run(main(ap.parse_args()))

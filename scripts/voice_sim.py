@@ -34,11 +34,11 @@ SCRIPTS = {
         "Theek hai, dhanyavaad.",
     ],
     "trainer": [
-        "Namaste sir, main Rahul bol raha hoon IndiaMART se. Kya aap Ramesh ji bol rahe hain?",
-        "Sir aap abhi buyers kahan se laate hain, aur pehle IndiaMART ka experience kaisa raha?",
-        "Achha, matlab leads relevant nahi the. Aapko kis tarah ke buyers chahiye, bulk wale?",
-        "Hum category aur quantity filter laga sakte hain, sirf hazaar meter se upar ke buyers. Aapka budget kitna hai?",
-        "TrustSEAL plan pachpan hazaar ka hai, kya main aapko WhatsApp par details bhej doon?",
+        "Namaste sir, main Rahul bol raha hoon IndiaMART se. Kya abhi do minute baat ho sakti hai?",
+        "Sir pichla IndiaMART ka experience kaisa raha? Kya problem aayi thi?",
+        "Sorry sir, galat leads se time waste hota hai. Ab aap minimum quantity aur state ka filter laga sakte hain.",
+        "Basic Monthly plan teen hazaar rupaye mahine ka hai, teen mahine ke baad kabhi bhi band kar sakte hain.",
+        "Kya kal shaam chhe baje bees minute mil sakte hain? Hamare area manager aake filters set kar denge.",
     ],
 }
 

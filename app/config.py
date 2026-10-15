@@ -41,12 +41,16 @@ class Settings:
     talker: str = os.getenv("TALKER", LOCAL_LLM if OFFLINE else "sarvam:sarvam-105b-conversations,groq:qwen/qwen3.8-27b,groq:openai/gpt-oss-20b")
     # on-device: no background LLM state tracker (one laptop GPU is reserved for the reply; local hints still run)
     state_llm: str = os.getenv("STATE_LLM", "none" if OFFLINE else "groq:openai/gpt-oss-120b,sarvam:sarvam-105b")
-    judge_llm: str = os.getenv("JUDGE_LLM", LOCAL_LLM if OFFLINE else "sarvam:sarvam-105b,groq:openai/gpt-oss-120b")
+    judge_llm: str = os.getenv("JUDGE_LLM", LOCAL_LLM if OFFLINE else "sarvam:sarvam-105b,groq:openai/gpt-oss-120b,groq:qwen/qwen3.8-27b")
     # batch jobs (gym, data generation): Sarvam first - it limits requests/min, not tokens/min
     # batch jobs stay OFF the paid Sarvam credit (reserved for live calls + voice): Groq first
     gym_caller_llm: str = os.getenv("GYM_CALLER_LLM", "groq:openai/gpt-oss-20b,groq:qwen/qwen3.8-27b")
+    # Batch jobs (gym, simulations, rescoring) never spend the paid Sarvam credit unless ALLOW_PAID_BATCH=1: a round of
+    # trainer simulations once used up the whole live-call credit.
+    allow_paid_batch: bool = os.getenv("ALLOW_PAID_BATCH", "0") == "1"
+    gym_talker_llm: str = os.getenv("GYM_TALKER_LLM", "groq:qwen/qwen3.8-27b,groq:openai/gpt-oss-120b")
     gym_state_llm: str = os.getenv("GYM_STATE_LLM", "groq:openai/gpt-oss-120b,groq:openai/gpt-oss-20b")
-    gym_judge_llm: str = os.getenv("GYM_JUDGE_LLM", "groq:openai/gpt-oss-120b,groq:openai/gpt-oss-20b")
+    gym_judge_llm: str = os.getenv("GYM_JUDGE_LLM", "groq:openai/gpt-oss-120b,groq:qwen/qwen3.8-27b,groq:openai/gpt-oss-20b")
     ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")
     vllm_base_url: str = os.getenv("VLLM_BASE_URL", "http://localhost:8000/v1")
     mlx_base_url: str = os.getenv("MLX_BASE_URL", "http://localhost:8081/v1")

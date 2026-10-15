@@ -36,7 +36,7 @@ MAX_TURNS = 14
 class Roles:
     """Same role chains as live calls (settings.talker etc.), with more retries for batch work."""
     def __init__(self, talker: str | None = None, caller: str | None = None, state: str | None = None):
-        self.talker = chain(talker or settings.talker, max_retries=6)
+        self.talker = chain(talker or (settings.talker if settings.allow_paid_batch else settings.gym_talker_llm), max_retries=6)
         self.state = chain(state or settings.gym_state_llm, max_retries=6)
         self.judge = chain(settings.gym_judge_llm, max_retries=2)
         self.caller = chain(caller or settings.gym_caller_llm, max_retries=6)
