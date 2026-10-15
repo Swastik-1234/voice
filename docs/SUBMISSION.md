@@ -114,12 +114,16 @@ It also makes the persona's mood, hidden state and outcome tags first-class inst
 
 ## 5. Assumptions and limitations
 **Assumptions:** the plan price and benefits above; the trainee speaks Hindi, English or Hinglish; a meeting with
-an area sales manager is the right first-call goal; IndiaMART can supply real plan facts and real call recordings.
+an area sales manager is the right first-call goal; IndiaMART can supply real plan facts and, later, real call recordings.
 
 **Where it is likely to fail (and what I'd do)**
-- **The real recordings were not used yet.** Personas come from the brief and common B2B objections. Next: mine
-  the recordings for supplier phrases, objection frequency and what good calls do, then calibrate each persona
-  and the rubric weights on them.
+- **No call recordings were provided** (the brief mentions a folder, but none was shared). The personas, their
+  objections and the rubric are therefore built from the brief, IndiaMART's public material on its plans and
+  seller programmes, and objections common in Indian B2B cold calls (no time, burned before, price, confusion about
+  subscriptions or commissions). This is the biggest realism risk. With recordings, the first step would be to
+  transcribe them and pull out how suppliers actually phrase things, how often each objection comes up, and what
+  separates calls that got a meeting. Then I'd tune each persona's wording and triggers, and the rubric weights,
+  against real calls.
 - **The evaluator is an LLM.** It can be lenient. A weak call that booked a meeting with easy Neha scored 72 before
   we tightened the rubric and the persona. Code-side rules (computed overall, discovery cap, plan facts) reduce
   but don't remove this. The same call can score differently on a rerun (we saw ±8 points). It needs calibration
@@ -171,4 +175,4 @@ What the simulation caught and fixed along the way (each was a real defect):
 4. With reasoning mode on, the evaluator timed out (153 s); off, ~6 s.
 
 Caveat: these are simulated trainees, two calls per cell; outcomes vary from run to run. Real validation needs the
-senior-trainer agreement study in §4 and IndiaMART's recordings.
+senior-trainer agreement study in §4 and real call recordings.
