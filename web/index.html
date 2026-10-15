@@ -20,7 +20,7 @@
       <a href="#/call" data-page="call"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg><span>Practice call</span></a>
       <a href="#/library" data-page="library"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 9.5v5l4-2.5-4-2.5Z"/></svg><span>Call library</span></a>
       <a href="#/analytics" data-page="analytics"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span>Analytics</span></a>
-      <a href="#/quality" data-page="quality"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 4.5 3.4 8.4 8 9 4.6-.6 8-4.5 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg><span>Agent quality</span></a>
+      <a href="#/quality" data-page="quality"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 4.5 3.4 8.4 8 9 4.6-.6 8-4.5 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg><span>Quality</span></a>
       <a href="#/control" data-page="control"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg><span>Control tower</span></a>
     </nav>
     <div class="foot" id="sideFoot">Loading providers…</div>
@@ -94,8 +94,10 @@
     <!-- ================= QUALITY ================= -->
     <section class="page hidden" id="page-quality">
       <div class="page-head">
-        <div><h1>Agent quality</h1><p id="qSub">Measured on simulated IndiaMART buyers with known requirements, through the same code path as live calls.</p></div>
+        <div><h1>Quality</h1><p id="qSub">Measured on simulated IndiaMART buyers with known requirements, through the same code path as live calls.</p></div>
       </div>
+      <div class="card" id="trainerVal" style="margin-bottom:16px"></div>
+      <h2 style="font-size:18px;margin:8px 0 2px">AI agent: buyer calls</h2><p class="muted" id="buyerSub" style="margin:0 0 12px;font-size:14px"></p>
       <div class="kpis" id="qKpis"></div>
       <div class="card"><h3>Lead qualification by buyer behaviour</h3><div id="chartTraits"></div>
         <p class="muted" style="font-size:13px;margin:6px 0 0">Each simulated buyer behaves in specific ways (Hindi number words, changing products, demanding a human…).

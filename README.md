@@ -1,30 +1,38 @@
-# Asha: a Hinglish voice sales agent, built from scratch and trained in a simulation gym
+# AI role-play trainer for sales executives (voice, Hinglish)
 
-A real-time voice agent for IndiaMART-style sales calls, plus the infrastructure to **measure and improve it**:
-a simulation gym with ground-truth buyers, an ASR error model calibrated on live failures, and an SFT → DPO
-pipeline that distils the production agent into a small model that runs fully offline on a laptop.
+A new sales executive phones an AI that plays a **supplier** (busy, angry, price-sensitive, confused or curious),
+pitches a basic monthly subscription plan, and tries to get a **meeting**. When the call ends they get a **score out of
+100 with evidence-backed feedback**: their own words quoted at each moment, what to say instead, what the supplier
+was hiding, and whether they uncovered it.
 
-The design follows how IndiaMART runs its own voice bot (IM VANI, ~1 lakh calls/day), and targets the three
-failure modes IndiaMART names publicly: **misheard quantities, similar-sounding product terms, and names**.
-See [docs/RESEARCH.md](docs/RESEARCH.md).
+Built for the IndiaMART "AI Role-Play Trainer for Sales Executives" brief. Submission documents:
+[docs/SUBMISSION.md](docs/SUBMISSION.md) (platform, metrics, assumptions, results) and
+[docs/PROMPTS.md](docs/PROMPTS.md) (every prompt in full, with change notes).
+
+The same voice engine also runs two **AI-agent demos** (the AI as the caller), which is where the speech stack, the
+simulation gym and the fine-tuning work started. See [docs/RESEARCH.md](docs/RESEARCH.md).
 
 ## What it does
 
 | Mode | AI role | Human role | Output |
 |---|---|---|---|
-| 📦 **Buyer qualification** (VANI-style) | IndiaMART caller | Buyer | Structured lead: product, specs, quantity+unit, city, timeline, purpose. Read-back confirmation, WhatsApp/human handoff |
-| 💼 **Seller pitch** | IndiaMART sales consultant | SME seller | Package recommendation, objection handling, next step |
-| 🎯 **Sales training** | SME seller with a *hidden* budget, objection and need | Sales trainee | Coaching scorecard with timestamped evidence plus a "what they were hiding" reveal |
+| 🎯 **Practice call** (the product) | One of 5 suppliers, each with its own voice, a *hidden* situation, need and objection, and explicit "agrees to a meeting if / hangs up if" rules | Sales trainee | Weighted scorecard (opening 10, discovery 20, plan pitch 20, objections 20, meeting ask 20, communication 10) with timestamped evidence, "say this instead", practise-next, and a reveal of what the supplier was hiding |
+| 📦 AI agent: buyer call | IndiaMART caller qualifying an enquiry | Buyer | Structured lead with read-back confirmation and WhatsApp/human handoff |
+| 💼 AI agent: seller pitch | IndiaMART sales consultant | Seller | A model pitch to listen to |
 
-**Operator console** (http://localhost:8765):
+**How the trainer is validated:** `python -m gym.trainer_sim --reps 2` runs simulated **expert** and **weak** trainees
+against every persona with the production prompts and evaluator. Latest: expert 6/10 meetings, mean 58; weak 0/10,
+mean 18 (shown on the Quality page).
+
+**Console** (http://localhost:8765):
 
 | Page | What it shows |
 |---|---|
-| Live call | Talk to the agent; live lead capture, per-turn latency, events; post-call QA scorecard, audit and WhatsApp follow-up draft |
-| Call library | Every call with its recording, PII-redacted transcript, QA score, audit verdict, and CSV export of leads |
-| Analytics | Calls, qualification rate, QA score, audit-verified rate, median latency, handoffs |
-| Agent quality | The agent's measured performance on simulated buyers, broken down by buyer behaviour |
-| Control tower | Provider health at boot, fallback chains, turn-taking parameters, compliance policy |
+| Practice call | Pick a supplier and call; brief + plan cheat-sheet, live supplier mood and checklist, per-turn latency; scorecard after the call |
+| Call library | Every call with its recording, PII-redacted transcript and scorecard |
+| Analytics | Calls, scores, latency |
+| Quality | Trainer validation (expert vs weak per persona) and the AI agent's measured performance |
+| Control tower | Provider health, fallback chains, turn-taking parameters, compliance policy |
 
 **After every call:** a QA scorecard (LLM judge, evidence required), speech analytics, a **second-model audit**
 that re-transcribes the recording and re-checks the captured quantity (IndiaMART runs the same check before
@@ -121,12 +129,20 @@ PROFILE=offline .venv/bin/uvicorn app.server:app --port 8765
 
 Gym and tools:
 ```bash
+.venv/bin/python -m gym.trainer_sim --reps 2                          # validate personas + evaluator (expert vs weak)
+.venv/bin/python scripts/voice_sim.py trainer sunil_angry             # full-audio practice call with a synthetic trainee
+.venv/bin/python scripts/export_prompts.py                            # regenerate docs/PROMPTS.md from the code
 .venv/bin/python -m gym.run --n 30 --seed 101 --judge                 # evaluate the agent
 .venv/bin/python scripts/voice_sim.py buyer_qualification "PVC Pipe" --noisy   # full-audio call test
 .venv/bin/python scripts/rescore.py <call_id>                         # re-run a call's scorecard
 ```
 
 ## Honest limitations
+* No real call recordings were provided, so the personas come from the brief and common B2B objections; see
+  docs/SUBMISSION.md §5. The evaluator needs calibrating against senior trainers before its scores carry weight.
+* On-device mode was built and measured for the AI-agent demo; the on-device 4B model was not trained to play a
+  supplier, so practice calls should use the cloud profile.
+* Batch jobs (gym, simulations) use Groq and never spend paid Sarvam credit unless `ALLOW_PAID_BATCH=1`.
 * The gym's buyers and ASR noise are synthetic. They are calibrated on real failures but are not real
   customers. The next step is to replay real call recordings through the post-call audit.
 * Package prices in the knowledge base are illustrative, not IndiaMART's.

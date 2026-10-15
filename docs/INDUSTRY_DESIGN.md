@@ -97,6 +97,41 @@ and where public data doesn't exist), use a **dialogue-tuned model inside a tigh
 
 ---
 
+## 3b. What REA (Reverse Engineer Anything) could and couldn't see
+
+[REA](https://github.com/morluto/rea) v6.5.0 was run as a CLI (not installed into any agent config), in
+**passive** mode: `list-browser-targets`, `inspect-web-page`, `analyze-web-bundle` against a throwaway Chrome
+profile on a loopback debug port, on the public pages of SquadStack, Sarvam, Retell and Gnani (2026-10-15).
+
+**Hard limit:** the models (Arth, the dialogue LLM, the TTS) run on the vendors' servers. REA reads binaries,
+apps and web pages on *your* machine; it can't pull weights or prompts out of a remote API, and trying to get
+past their authentication would be unauthorized access. What a client-side tool *can* show is which parts of
+the stack are bought vs. built, and how the browser demos stream audio.
+
+| Target | What the capture showed |
+|---|---|
+| squadstack.ai (home + voice-agent page) | Webflow site + HubSpot + GTM; no voice SDK in the page. Integration copy: **telephony via Exotel, Knowlarity, Ozonetel and Gupshup, with "multi-operator routing, redundancy and failover"**; CRM: Salesforce/Zoho/HubSpot/Meritto; data out to BigQuery/Redshift/S3. Banner links the Arth V2 benchmark post. |
+| Squadstack/asr-demo-public (HF Space) | A three-line Gradio wrapper that `gr.load`s a **private** Space (`Squadstack/ASR-demo`). Nothing about the model is public. |
+| gnani.ai | A live STT demo in the page: `getUserMedia({echoCancellation, noiseSuppression, autoGainControl})` → `ScriptProcessor(4096)` at **16 kHz** → raw PCM over a **WebSocket** with `?language_code=` (default `en-IN`). This is the same transport Asha uses. |
+| retellai.com | Webflow marketing site; mentions Twilio and competitors (Vapi, Bland). No call SDK on the landing page. |
+| sarvam.ai | Astro site + PostHog/Mixpanel + Cloudflare challenge; product assets on `assets.sarvam.ai` / `indus.sarvam.ai`. No call SDK on the landing page. |
+
+**Arth V2 details SquadStack published** (from the benchmark post the banner links to):
+- Trained from scratch on ~600M minutes from ~10 crore speakers covering 85% of pincodes; architecture and
+  size not disclosed.
+- **Semantic WER** = only errors that would change what the agent does next (a wrong EMI amount counts, an
+  extra filler word doesn't). Reported 8.85% overall, 9.7% on heavy Hinglish, and only +3.8 points from clean
+  to noisy (Nova-3 +5.8, Sarvam +8.0).
+- **Error taxonomy:** wrong number (e.g. छब्बीस → छत्तीस), **flipped negation**, content errors.
+- **Latency as finalize-to-response (FTR):** end of customer turn → final transcript, 67 ms on 80% of turns.
+- **Benchmark design:** 863 real calls from 19 campaigns, a **3×3 grid of noise level × code-mixing level**,
+  no vertical over 23% of the speech, checked for overlap with the training audio.
+
+So SquadStack builds its own ASR and evaluation, and **buys telephony** (with failover across 4 Indian
+operators). Gnani's public STT demo uses the same 16 kHz PCM-over-WebSocket transport Asha already has.
+
+---
+
 ## 4. Asha vs. industry: gap analysis
 
 What Asha **already matches** (often more rigorously than the public descriptions):
@@ -143,6 +178,24 @@ CONFLICT events, grounding result, live-vs-audit agreement) and fit a **logistic
 with the label "lead was correct". Pick the threshold for a target precision (e.g. 95% of auto-accepted leads
 are correct), and send everything below it to WhatsApp or a human. Report a **coverage vs. accuracy curve**,
 which is the same trade-off IndiaMART describes (95% automated, 95% accurate).
+
+### P4a. Copy Arth V2's evaluation method (found via the REA pass)
+- **Semantic error taxonomy**, not just quantity/product/city accuracy: add `wrong_number`, **`flipped_negation`**
+  ("nahi chahiye" heard as "chahiye", "haan" vs "nahi" on a read-back) and `content_error` buckets to
+  `training/asr/eval_*.py`. A flipped negation on a read-back confirms the wrong quantity, which no current
+  Asha metric catches.
+- **3×3 grid:** report every ASR number across noise (clean / office / street) × mixing (Hindi-heavy /
+  balanced / English-heavy). `gym/asr_noise.py` and the Whisper augmentation already have the noise axis.
+- **FTR latency:** log the time from Deepgram `Finalize` to the final transcript per turn in the session and
+  report p50/p80 on the Control tower page.
+- **Gym:** add a `negation_flip` corruption to the ASR noise channel and a `negates_readback` buyer trait, so
+  the conflict lock gets tested against "no" as well as numbers.
+
+### P4b. Telephony with operator failover
+SquadStack buys telephony from four Indian operators and fails over between them. For Asha, start with
+**Exotel** (the most common in that list; check its current docs for bidirectional WebSocket audio
+streaming), write it as a transport adapter behind the existing `on_audio` / `send_audio` interface, and give it
+the same fallback-chain and circuit-breaker pattern as `ChainLLM`.
 
 ### P4. Telephone-grade ASR evaluation (8 kHz μ-law)
 *Today:* live audio is 16 kHz browser audio; Whisper training band-limits to 8 kHz, but the Deepgram config
@@ -217,8 +270,9 @@ intelligibility test in `scripts/bench_tts.py`.
             calibrate confidence threshold · promote the winning variant
 ```
 
-**Suggested order:** P5 (an afternoon, immediate safety win) → P1 (largest call-feel improvement) → P3 + P2
-(turn the data you already have into trustworthy autonomy) → P4 before telephony → the rest.
+**Suggested order:** P5 (an afternoon, immediate safety win) → P4a negation/number taxonomy (cheap, closes a
+blind spot) → P1 (largest call-feel improvement) → P3 + P2 (turn the data you already have into trustworthy
+autonomy) → P4 + P4b before telephony → the rest.
 
 ---
 
@@ -227,6 +281,9 @@ intelligibility test in `scripts/bench_tts.py`.
 - CIO&Leader on IM VANI: https://www.cioandleader.com/indiamart-and-squadstack-deploy-vani-as-ai-handles-over-100000-b2b-conversations-daily/
 - SquadStack, "Why voice AI trained on millions of Indian sales calls wins": https://www.squadstack.ai/blog/why-voice-ai-trained-on-millions-of-indian-sales-calls-wins
 - SquadStack multilingual agents: https://www.squadstack.ai/en/voicebot/multilingual-ai-agents
+- SquadStack Arth V2 benchmark post: https://www.squadstack.ai/blog/arth-v2-speech-recognition-india
+- SquadStack public HF Space: https://huggingface.co/spaces/Squadstack/asr-demo-public
+- REA: https://github.com/morluto/rea
 - Sarvam voice-agent models: https://docs.sarvam.ai/voice-agents/build/models.md
 - Sarvam LiveKit production notes: https://docs.sarvam.ai/api/integration/livekit-production-best-practices
 - Decagon Voice 3: https://decagon.ai/blog/voice-3 · agent architecture: https://decagon.ai/modules/agent-architecture

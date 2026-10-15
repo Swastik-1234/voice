@@ -349,12 +349,30 @@ async function loadAnalytics() {
 const TRAITS = { hindi_numbers: "Says numbers in Hindi words", no_unit_first: "Gives a number without a unit",
   confusable_product: "Similar-sounding product", product_pivot: "Switches product mid-call", vague_brief: "Vague requirement",
   busy_caller: "Busy, impatient buyer", corrects_agent: "Corrects the agent", wants_human: "Demands a human", self_correction: "Corrects themselves" };
+const PERSONA_NAMES = { ramesh_busy: "Ramesh · busy", gurpreet_price: "Gurpreet · price", sunil_angry: "Sunil · angry",
+                        meena_confused: "Meena · confused", neha_curious: "Neha · curious" };
+function trainerValHTML(t) {
+  if (!t) return '<h3>Role-play trainer validation</h3><div class="muted">Run <code>python -m gym.trainer_sim --reps 2</code> to validate the personas and the evaluator.</div>';
+  const by = (lv) => t.rows.filter(r => r.level === lv);
+  const meet = (rs) => `${rs.filter(r => r.outcome === "meeting_booked").length}/${rs.length}`;
+  const mean = (rs) => { const s = rs.map(r => r.overall).filter(x => x != null); return s.length ? Math.round(s.reduce((a, b) => a + b, 0) / s.length) : "–"; };
+  const ex = by("expert"), wk = by("weak");
+  const cell = (rs) => rs.map(r => `<span class="chip ${r.outcome === "meeting_booked" ? "good" : r.outcome === "hung_up" ? "bad" : "warn"}" title="${esc(r.outcome)}">${r.overall ?? "–"}</span>`).join(" ");
+  const rows = Object.keys(PERSONA_NAMES).map(p => `<tr><td>${PERSONA_NAMES[p]}</td><td>${cell(ex.filter(r => r.persona === p))}</td><td>${cell(wk.filter(r => r.persona === p))}</td></tr>`).join("");
+  return `<h3>Role-play trainer validation <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:500">· simulated trainees vs the production personas and evaluator</span></h3>
+    <div class="tiles" style="margin:8px 0 14px"><div class="tile"><span>Expert: meetings booked</span><b>${meet(ex)}</b></div><div class="tile"><span>Weak: meetings booked</span><b>${meet(wk)}</b></div>
+    <div class="tile"><span>Expert: mean score</span><b>${mean(ex)}</b></div><div class="tile"><span>Weak: mean score</span><b>${mean(wk)}</b></div></div>
+    <table class="tbl" style="width:100%;font-size:14px"><thead><tr><th style="text-align:left">Persona</th><th style="text-align:left">Expert trainee (score per call)</th><th style="text-align:left">Weak trainee</th></tr></thead><tbody>${rows}</tbody></table>
+    <p class="muted" style="font-size:12px;margin:10px 0 0">Green = meeting booked, amber = brushed off / follow-up, red = hung up. A fair trainer lets good technique win and refuses weak calls.</p>`;
+}
 async function loadQuality() {
   const q = await fetch("/api/quality").then(r => r.json());
+  $("trainerVal").innerHTML = trainerValHTML(q.trainer_sim);
   const ev = q.gym_runs.filter(r => r.kind === "eval");
   const cur = ev[ev.length - 1];                         // the current production configuration
   if (!cur) { $("qKpis").innerHTML = '<div class="muted">No evaluation run yet.</div>'; return; }
-  $("qSub").textContent = `Latest evaluation: ${cur.n} simulated IndiaMART buyers with known requirements, through the same code path as live calls.`;
+  $("qSub").textContent = "How the role-play trainer and the AI agent are tested: simulated callers through the same code path as live calls.";
+  $("buyerSub").textContent = `Latest evaluation: ${cur.n} simulated buyers with known requirements.`;
   const k = [["Lead fully qualified", pct(cur.qualification), "product, quantity, city and timeline all correct"],
              ["Quantity accuracy", pct(cur.quantity), "captured quantity matches what the buyer wanted"],
              ["Misheard quantities caught", pct(cur.asr_recovery), "speech-recognition errors fixed by read-back"],

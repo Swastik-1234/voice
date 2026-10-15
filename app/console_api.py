@@ -158,7 +158,25 @@ async def quality():
     order = {"eval": 0, "student": 1, "data": 2}
     runs.sort(key=lambda r: (order[r["kind"]], list(RUN_NAMES).index(r["tag"])))
     real = ROOT / "data" / "asr" / "real" / "results.json"
-    return {"gym_runs": runs, "asr_real_voice": json.loads(real.read_text())["scores"] if real.exists() else None}
+    return {"gym_runs": runs, "asr_real_voice": json.loads(real.read_text())["scores"] if real.exists() else None,
+            "trainer_sim": _latest_trainer_sim()}
+
+
+def _latest_trainer_sim() -> dict | None:
+    """Most complete expert-vs-weak simulation run (gym/trainer_sim.py)."""
+    best = None
+    for d in (ROOT / "data" / "gym").glob("*-trainer-sim"):
+        f = d / "results.jsonl"
+        if not f.exists():
+            continue
+        rows = [json.loads(l) for l in f.read_text().splitlines() if l.strip()]
+        rows = [r for r in rows if "error" not in r and r.get("level") in ("expert", "weak")]
+        if {r["level"] for r in rows} == {"expert", "weak"} and (best is None or len(rows) >= len(best[1])):
+            best = (d.name, rows)
+    if not best:
+        return None
+    return {"run": best[0], "rows": [{k: r.get(k) for k in ("persona", "level", "outcome", "overall", "trainee_turns")}
+                                     for r in best[1]]}
 
 
 @router.get("/control")

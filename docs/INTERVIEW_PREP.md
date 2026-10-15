@@ -1,6 +1,50 @@
 # Interview prep: questions you are likely to get, with answers grounded in this repo
 
-## The 60-second pitch
+## The brief in one line, and the 60-second pitch
+The brief: an AI that **plays a supplier** on a phone call so a new IndiaMART executive can practise getting a meeting
+and pitching the basic monthly plan, then get useful feedback.
+
+"I built a voice role-play trainer. Five suppliers: busy, price-sensitive, angry, confused and curious. Each has its
+own Indian voice, a hidden situation and objection, and explicit rules for when they agree to a meeting or hang up.
+The trainee talks naturally in Hinglish and can interrupt. At the end they get a weighted score where every criterion
+quotes their own words, plus what to say instead and what the supplier was hiding. To show the trainer is
+*fair*, I run simulated expert and weak trainees against every persona: experts got 6/10 meetings, weak trainees 0/10,
+and the scores were 58 vs 18. Those simulations caught real bugs, like a persona ending a call mid-question and an evaluator
+crediting questions the trainee never asked. Under it is a voice pipeline I own end to end, which is why I could fix
+the things that make practice feel fake: one-word answers being dropped, slow replies, being cut off mid-pitch."
+
+## Trainer-specific questions
+**Q: Why five personas, and why these?** The brief names curious, dismissive, angry, defensive, price-sensitive and
+confused. I covered five distinct reactions with different winning moves: brevity (Ramesh), value framing (Gurpreet),
+apology and listening (Sunil), simplicity (Meena), precise answers (Neha). That way each one teaches something different.
+
+**Q: How do you stop the AI supplier being a pushover, or impossibly hard?** Hidden information is gated behind
+good questions, and each persona has explicit "agrees if / ends if" conditions. It never agrees in the first two
+exchanges and never proposes the meeting itself. A mood tracker drives its patience. Then I measured it: expert 60%
+meetings, weak 0%. My readiness bar is expert ≥ 60% and weak ≤ 20%.
+
+**Q: Why should a trainee trust the score?** The overall is computed in code from weighted criterion scores, not
+picked by the LLM. Every criterion must quote the trainee, and code verifies the quote is theirs (a judge once quoted
+the supplier). Plan facts are given to the judge so wrong prices or "guaranteed orders" are caught. Speech stats are
+measured, not guessed. It still needs calibration against senior trainers (Spearman ≥ 0.7 on 50 calls) before scores
+go into anyone's review.
+
+**Q: Where does it break?** No recordings were provided, so persona realism isn't validated on real suppliers. The judge
+varies about ±8 points between runs and differs by model. Persona outcomes vary run to run. Replies take ~1.2-1.5 s
+vs ~0.5 s for a human. Trainees could memorise a persona because hidden details aren't randomised yet. There's no
+follow-up-call scenario.
+
+**Q: Why build your own pipeline rather than Vapi/Retell?** Every bug that made calls feel fake was in a layer those
+platforms hide: the STT language mode dropped "हां" (multi mode, 0/3), the TTS buffered short sentences for 1.5 s, an
+answer spoken over the agent's last syllable was discarded, a pitch was cut mid-sentence. I found each by replaying real call audio
+(`scripts/replay_call.py`) and fixed it with a measurement.
+
+**Q: What would you do next?** Get recordings and calibrate personas and rubric weights on them. Run the trainer-agreement
+study. Randomise hidden details per call. Add the follow-up-call scenario using the stored outcome. Telephony (SIP) for
+practice on a real phone. A dashboard for trainers to see each trainee's per-criterion trend.
+
+---
+## Earlier work (AI-agent demo): pitch
 "I built a Hinglish voice agent for IndiaMART-style sales calls from the orchestration layer up: my own
 streaming pipeline, turn-taking, barge-in and state tracking. What makes it different is that I can **measure and
 improve** it. A simulation gym plays ground-truth buyers through an ASR error model calibrated on errors I saw live,
