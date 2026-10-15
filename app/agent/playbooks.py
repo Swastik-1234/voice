@@ -8,6 +8,7 @@ Three modes share one engine:
 from __future__ import annotations
 
 import json
+import re
 import random
 from dataclasses import dataclass, field
 
@@ -334,6 +335,19 @@ _DEV_NAMES = {"Suresh ji": "सुरेश जी", "Anita ji": "अनीत�
 _DEV_ENQUIRY = {"PVC pipe price": "पीवीसी पाइप के रेट", "silai machine for factory": "फैक्ट्री के लिए सिलाई मशीन",
                 "grey fabric bulk": "ग्रे फैब्रिक", "capacitor for cement plant": "सीमेंट प्लांट के लिए कैपेसिटर",
                 "solar panel 5kw": "पाँच किलोवाट सोलर पैनल"}
+
+
+_LOOSE_TAG = re.compile(r"\[*\s*\b(END[_ ]?CALL|MEETING[_ ]?BOOKED|FOLLOW[_ ]?UP|HANDOFF|WHATSAPP)\b\s*\]*")
+_CANON = {"ENDCALL": "END_CALL", "MEETINGBOOKED": "MEETING_BOOKED", "FOLLOWUP": "FOLLOW_UP"}
+
+
+def normalize_tags(text: str) -> str:
+    """Models sometimes drop the brackets ("…मैं काम में हूँ। ENDCALL"), and the bare word was then SPOKEN by the voice.
+    Rewrite every variant to the canonical [[TAG]] so it is always stripped and acted on."""
+    def fix(m):
+        name = re.sub(r"[_ ]", "", m.group(1))
+        return f"[[{_CANON.get(name, m.group(1).replace(' ', '_'))}]]"
+    return _LOOSE_TAG.sub(fix, text)
 
 
 def call_ending_tags(spoken: str, tags: list[str]) -> list[str]:

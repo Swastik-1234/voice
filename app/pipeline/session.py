@@ -25,7 +25,7 @@ from app.agent import state as call_state
 from app.agent.entities import extract_quantities
 from app.agent.knowledge import keyterms, match_city
 from app.analysis.compliance import redact_record
-from app.agent.playbooks import Playbook, call_ending_tags, use_script
+from app.agent.playbooks import Playbook, call_ending_tags, normalize_tags, use_script
 from app.config import settings
 from app.pipeline.recorder import Recorder
 from app.pipeline.turn import silence_budget_ms
@@ -586,7 +586,7 @@ class CallSession:
                     first_tok = time.monotonic()
                     m.llm_ttft_ms = round((first_tok - t_commit) * 1000)
                 full += tok
-                buf += tok
+                buf = normalize_tags(buf + tok)
                 # don't speak tags; hold back a partial "[[" until we know
                 if "[[" in buf and "]]" not in buf[buf.index("[["):]:
                     continue
@@ -662,6 +662,7 @@ class CallSession:
             audio_task.cancel()
             await self._event("error", detail=str(e)[:200])
             return
+        full = normalize_tags(full)
         self.pending_tags = TAG_RE.findall(full)
         spoken = MARKDOWN.sub("", TAG_RE.sub("", full)).strip()
         if self.voice_needs_sentences:

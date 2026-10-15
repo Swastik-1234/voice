@@ -21,7 +21,7 @@ from pathlib import Path
 
 from app.agent import state as call_state
 from app.agent.knowledge import plan_text
-from app.agent.playbooks import TRAINER_PERSONAS, call_ending_tags, make_playbook, use_script
+from app.agent.playbooks import TRAINER_PERSONAS, call_ending_tags, make_playbook, normalize_tags, use_script
 from app.analysis import scorecard
 from app.config import settings
 from app.providers import make_judge_llm
@@ -87,6 +87,7 @@ async def run_one(persona: dict, level: str, talker, trainee_llm, state_llm, jud
         hints = call_state.hints_for_turn(pb, said, 1.0, 0)
         reply = "".join([x async for x in talker.stream(call_state.build_messages(history, hints), temperature=0.6,
                                                          max_tokens=220)])
+        reply = normalize_tags(reply)
         spoken = TAG.sub("", reply).strip()
         tags = call_ending_tags(spoken, TAG.findall(reply))
         history.append({"role": "assistant", "content": spoken or reply})

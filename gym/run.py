@@ -20,7 +20,7 @@ from pathlib import Path
 from app.agent import state as call_state
 from app.agent.entities import same_quantity
 from app.agent.knowledge import search_catalog
-from app.agent.playbooks import make_playbook
+from app.agent.playbooks import normalize_tags, make_playbook
 from app.analysis import scorecard
 from app.config import ROOT, settings
 from app.providers.llm_openai import ChainLLM, chain
@@ -78,6 +78,7 @@ async def run_one(s: Scenario, R: Roles, noise: float, seed: int) -> dict:
         student = R.talker.members[0].provider in ("mlx", "ollama", "vllm")   # local students: trained format
         msgs = call_state.build_messages(history, hints, student=student)
         raw, model = await agent_reply(R.talker, msgs)
+        raw = normalize_tags(raw)
         tags = TAG_RE.findall(raw)
         spoken = MARKDOWN.sub("", TAG_RE.sub("", raw)).strip()
         tags_seen += tags
