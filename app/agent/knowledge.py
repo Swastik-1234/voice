@@ -80,8 +80,20 @@ OBJECTIONS = {
 }
 
 
+# Hindi-mode STT writes English trade words in Devanagari ("PVC पाइप"); mixed-script queries fuzzy-match badly
+LOANWORDS = {"पाइप": "pipe", "मशीन": "machine", "पाउडर": "powder", "कैमरा": "camera", "कपैसिटर": "capacitor",
+             "कैपेसिटर": "capacitor", "सीमेंट": "cement", "बार": "bar", "फैब्रिक": "fabric", "लाइट": "light",
+             "पैनल": "panel", "चेयर": "chair", "राइस": "rice", "पीवीसी": "pvc", "पीपीआर": "ppr", "एसएस": "ss",
+             "एमएस": "ms", "टीएमटी": "tmt", "सीसीटीवी": "cctv", "एलईडी": "led", "कॉटन": "cotton"}
+
+
+def romanise_trade_words(text: str) -> str:
+    return " ".join(LOANWORDS.get(w, w) for w in text.split())
+
+
 def search_catalog(query: str, limit: int = 3) -> list[dict]:
     """Fuzzy search over names and aliases (the role IndiaMART's Search API plays for VANI)."""
+    query = romanise_trade_words(query)
     choices = {}
     for item in CATALOG:
         for a in [item["name"].lower(), *item["aliases"]]:
@@ -118,26 +130,56 @@ CITY_HI = {"इंदौर": "Indore", "लुधियाना": "Ludhiana", 
            "हैदराबाद": "Hyderabad", "बेंगलुरु": "Bengaluru", "नोएडा": "Noida", "लखनऊ": "Lucknow"}
 
 
+def _skeleton(word: str) -> str:
+    """Consonant skeleton, script-aware: Indoor/Indore -> "ndr", इंदोर/इंदौर -> "दर". Vowels are what STT gets wrong
+    in names; consonants survive. ("Dehai" -> "d" no longer passes for Delhi -> "dl", which plain fuzzy ratio
+    accepted and then fed to the agent as the caller's city.)"""
+    w = word.lower()
+    if re.search(r"[\u0900-\u097F]", w):
+        return re.sub(r"[\u0900-\u0914\u093A-\u094F\u0951-\u0957\u0962\u0963\u093C]", "", w)
+    return re.sub(r"[aeiouyhw]", "", w)
+
+
 def match_city(text: str, extra: list[str] | None = None) -> tuple[str, str] | None:
-    """Fuzzy city match on the caller's words -> (city, word heard). STT turns "Indore" into "Indoor" or "इंदोर";
-    an exact-match agent then re-asks the city three times (seen on a live call)."""
+    """City named in the caller's words -> (city, word heard). STT turns "Indore" into "Indoor" or "इंदोर"; an
+    exact-match agent then re-asks the city three times (seen on a live call)."""
     from rapidfuzz import fuzz
     names = {c.lower(): c for c in CITIES + (extra or [])}
     names.update(CITY_HI)
-    best = None
     for w in re.findall(r"[\w\u0900-\u097F]+", text):
         if len(w) < 4:
             continue
+        sk = _skeleton(w)
         for key, city in names.items():
-            s = fuzz.ratio(w.lower(), key)
-            if s >= 80 and (best is None or s > best[2]):
-                best = (city, w, s)
-    return (best[0], best[1]) if best else None
+            # skeleton match needs 3+ consonants AND the same first letter: "apne"/"open" must not become Pune,
+            # "अंदर" must not become Indore (swept over 1,761 simulated caller lines)
+            if (w.lower() == key or fuzz.ratio(w.lower(), key) >= 90
+                    or (len(sk) >= (2 if re.search(r"[\u0900-\u097F]", w) else 3)
+                        and sk == _skeleton(key) and w.lower()[0] == key[0])):
+                return city, w
+    return None
 
 
-def keyterms(extra: list[str] | None = None) -> list[str]:
-    """Domain vocabulary pushed to the STT for keyword boosting (products, units, cities, names on this call)."""
+# English words buyers use inside Hindi sentences. With the STT in Hindi mode, unboosted English words get
+# "Hindi-fied" ("Scheduled" -> "सुबोध", "दो meter" -> "दो minute"); boosting them fixed both on live audio.
+TRADE_WORDS = ["meter", "scheduled", "unscheduled", "inch", "mm", "diameter", "resale", "factory", "delivery",
+               "quotation", "GST", "sample", "brand", "dozen", "box", "kg", "WhatsApp"]
+
+
+def spec_words(product: str | None) -> list[str]:
+    """Option words for one product's specs: 'diameter (inch/mm)' -> diameter, inch, mm."""
+    item = next((c for c in CATALOG if product and c["name"].lower() == product.lower()), None)
+    if not item:
+        return []
+    words = re.findall(r"[A-Za-z][A-Za-z0-9]+", " ".join(item["specs"] + item["units"]))
+    return [w for w in words if w.lower() not in {"per", "of", "or", "and", "the", "preference"}]
+
+
+def keyterms(extra: list[str] | None = None, product: str | None = None) -> list[str]:
+    """Domain vocabulary pushed to the STT for keyword boosting (names on this call, this product's spec words,
+    trade words, products, cities)."""
     # Generic words are NOT boosted: boosting "Pipe" made the STT hear "पीस" (piece) as "Pipe" 27/150 times.
     names = [c["name"] for c in CATALOG if "pipe" not in c["name"].lower()] + ["PVC", "PPR", "piece", "पीस"]
-    terms = (extra or []) + names + ["IndiaMART", "TrustSEAL", "BuyLead", "kilogram", "quintal", "tonne"] + CITIES
+    terms = ((extra or []) + spec_words(product) + TRADE_WORDS + names
+             + ["IndiaMART", "TrustSEAL", "BuyLead", "kilogram", "quintal", "tonne"] + CITIES)
     return list(dict.fromkeys(terms))[:50]

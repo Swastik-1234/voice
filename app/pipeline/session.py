@@ -22,7 +22,8 @@ from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
 from app.agent import state as call_state
-from app.agent.knowledge import keyterms
+from app.agent.entities import extract_quantities
+from app.agent.knowledge import keyterms, match_city
 from app.analysis.compliance import redact_record
 from app.agent.playbooks import Playbook, use_script
 from app.config import settings
@@ -133,7 +134,7 @@ class CallSession:
         ctx = pb.context
         self.stt = stt_factory(self._on_transcript, keyterms=keyterms(
             [v for v in (ctx.get("city"), ctx.get("buyer_name", "").replace(" ji", ""), ctx.get("seller_name", "").replace(" ji", ""),
-                         ctx.get("name")) if v]))
+                         ctx.get("name")) if v], product=ctx.get("product") or ctx.get("searched")))
         self.vad = SileroVAD()
         self.rec = Recorder()
 
@@ -272,6 +273,10 @@ class CallSession:
             else:
                 self.silence_run_ms += FRAME_MS
                 if self.silence_run_ms >= 200:
+                    if self.in_speech and self.state == "listening":
+                        # the caller just stopped: make the STT emit what it has NOW instead of after its own
+                        # endpointing (short answers like "हां" otherwise surface ~1-1.5 s later, or never)
+                        asyncio.create_task(self.stt.finalize())
                     self.speech_run_ms = 0
                     self.in_speech = False
 
@@ -441,8 +446,10 @@ class CallSession:
             return
         if i > self.rescue_seg:
             # only real caller speech: long enough, while the agent was silent, and loud enough to be the caller
-            if e - s < 0.2 or now - e < 0.5 or s < self.play_end - 0.1:
+            # (an answer may START over the agent's last syllable: browser playback lags our clock slightly)
+            if e - s < 0.2 or now - e < 0.5 or e < self.play_end + 0.2:
                 return
+            s = max(s, self.play_end - 0.3)
             seg = self.frame_rms[int(s * 1000 / FRAME_MS): int(e * 1000 / FRAME_MS) + 1]
             loud = float(np.percentile(seg, 75)) if seg else 0.0
             floor = 0.5 * self.user_level if self.user_level else 1500.0
@@ -521,6 +528,29 @@ class CallSession:
         self.reply_task = asyncio.create_task(self._reply(hints, m, t_last_voice=self.last_voice))
         m.ack_ms, self._pending_ack_ms = getattr(self, "_pending_ack_ms", 0), 0
 
+    def _guard(self, phrase: str) -> str | None:
+        """Output grounding: the agent may only state a quantity or city the caller actually said (or the city on
+        the enquiry). When STT garbles "ढाई हज़ार मीटर" into "Dehai haza meter", the LLM fills the gap with an
+        invented value ("तो 100 मीटर, सही है?", "दिल्ली में?"), and a "yes" from a distracted caller turns that
+        into a wrong lead. Returns a safe re-ask to speak instead, or None if the phrase is grounded."""
+        if self.pb.id != "buyer_qualification":
+            return None
+        callers = [m["content"] for m in self.history if m["role"] == "user"]
+        heard = [q["value"] for c in callers for q in extract_quantities(c)]
+        # Asking to CONFIRM a value is the safe protocol ("ढाई हज़ार" garbled to "Dehai haza": the LLM's "2,500 मीटर,
+        # सही है?" was right). Stating an unheard value as fact is what we block.
+        asking = "?" in phrase
+        for q in ([] if asking else extract_quantities(phrase)):
+            if q["unit"] and not any(abs(q["value"] - v) < 1e-6 for v in heard):
+                unit = {"meter": "मीटर", "piece": "पीस", "kg": "किलो", "tonne": "टन"}.get(q["unit"], q["unit"])
+                return f"सॉरी, क्वांटिटी ठीक से सुनाई नहीं दी। कितने {unit} चाहिए, एक बार बता दीजिए?"
+        city = match_city(phrase)
+        if city:
+            known = {self.pb.context.get("city")} | {c[0] for c in map(match_city, callers) if c}
+            if city[0] not in known:
+                return "सॉरी, डिलीवरी किस शहर में चाहिए?"
+        return None
+
     def _spawn_state_update(self):
         if self._state_tasks or self.state_llm is None:     # one in flight is enough / disabled on-device
             return
@@ -545,10 +575,12 @@ class CallSession:
         self.tts_stream = await self.tts.new_stream(self.pb.voice_id, "hi")
         audio_task = asyncio.create_task(self._pump_audio(self.tts_stream, m, t_last_voice))
         full, buf, first_tok, first_push = "", "", None, None
-        rest, pushed_first = "", False
+        rest, pushed_first, guarded = "", False, None
         ack_stripped = False
         try:
             async for tok in self.llm.stream(msgs):
+                if guarded:
+                    break
                 if first_tok is None:
                     first_tok = time.monotonic()
                     m.llm_ttft_ms = round((first_tok - t_commit) * 1000)
@@ -572,7 +604,9 @@ class CallSession:
                     # chunked voices (Bulbul) synthesise each push separately: give them whole sentences, never
                     # comma pieces, or prosody resets mid-sentence. Streaming voices (Cartesia/Kokoro) can start early.
                     sentence_only = self.voice_needs_sentences
-                    min_comma = 10**6 if sentence_only else (2 if first_push is None else 25)
+                    # Bulbul: the first clause ("जी, ठीक है,") may go out alone so audio starts ~300 ms sooner; after
+                    # that only whole sentences (each push is synthesised separately; comma pieces sound choppy)
+                    min_comma = (8 if first_push is None else 10**6) if sentence_only else (2 if first_push is None else 25)
                     if not mt or (mt.group(2) and mt.end() < min_comma):
                         break
                     phrase, buf = buf[: mt.end()], buf[mt.end():]
@@ -591,6 +625,11 @@ class CallSession:
                             continue
                         phrase, rest = rest, ""
                     pushed_first = True
+                    safe = self._guard(phrase)
+                    if safe:
+                        await self._event("guard_ungrounded", detail=phrase.strip()[:80])
+                        guarded = safe
+                        break
                     phrase = spoken_hindi(phrase) if sentence_only else phrase
                     self.agent_text_now += phrase
                     await self.tts_stream.push_text(phrase)
@@ -598,6 +637,13 @@ class CallSession:
             if NARRATION.match(buf):
                 buf = ""
             buf = (rest + " " + buf).strip()
+            if buf and not guarded:
+                safe = self._guard(buf)
+                if safe:
+                    await self._event("guard_ungrounded", detail=buf[:80])
+                    guarded = safe
+            if guarded:
+                buf, full = guarded, (self.agent_text_now + " " + guarded).strip()
             if self.voice_needs_sentences:
                 buf = spoken_hindi(buf)
             if buf:

@@ -12,7 +12,7 @@ import re
 import logging
 
 from app.agent.entities import extract_quantities, same_quantity
-from app.agent.knowledge import confusable_with, match_city, search_catalog
+from app.agent.knowledge import CITY_HI, confusable_with, match_city, search_catalog
 from app.agent.playbooks import Playbook
 from app.config import settings
 from app.providers.base import LLM
@@ -41,8 +41,11 @@ def hints_for_turn(pb: Playbook, user_text: str, asr_conf: float, low_conf_strea
         city = match_city(user_text, [expected_city] if expected_city else None)
         if city:
             consistent = True
-            heard = f" (heard '{city[1]}')" if city[1].lower() != city[0].lower() else ""
-            lines.append(f"Caller's city: {city[0]}{heard}. Accept it; do NOT ask the city again.")
+            if city[1].lower() == city[0].lower() or city[1] in CITY_HI:
+                lines.append(f"Caller's city: {city[0]}. Accept it; do NOT ask the city again.")
+            else:   # sound-alike ("Indoor"): right when we asked for the city, but "indoor camera" also exists
+                lines.append(f"Caller probably said the city {city[0]} (heard '{city[1]}'). If you asked for the city, "
+                             f"accept it and move on; do not ask again.")
         if qs and prev and not qs[0]["unit"] and prev.get("unit") and abs(qs[0]["value"] - (prev.get("value") or -1)) < 1e-6:
             # "बीस" after we already have 20 meter: a repeat, not a new number without a unit
             consistent = True
@@ -144,16 +147,23 @@ async def update(llm: LLM, pb: Playbook, history: list[dict]) -> dict:
     return out
 
 
+def _affirmative(text: str) -> bool:
+    words = re.sub(r"[^\w\u0900-\u097F ]", " ", text.lower()).split()
+    return bool(words) and len(words) <= 6 and sum(w in AFFIRM for w in words) >= max(1, len(words) - 1)
+
+
 def grounded_quantity(q: dict, history: list[dict]) -> bool:
-    """Does any caller turn contain this number (as digits or Hindi/English number words)?"""
+    """Grounded = the caller said this number, OR the agent read it back as a question and the caller's next turn
+    was a clear yes (read-back + explicit confirmation, the standard call-centre protocol)."""
     try:
         v = float(q["value"])
     except (TypeError, ValueError):
         return False
-    for m in history:
-        if m["role"] != "user":
-            continue
-        for x in extract_quantities(m["content"]):
-            if abs(x["value"] - v) < 1e-6:
-                return True
+    same = lambda text: any(abs(x["value"] - v) < 1e-6 for x in extract_quantities(text))
+    for i, m in enumerate(history):
+        if m["role"] == "user" and same(m["content"]):
+            return True
+        if (m["role"] == "assistant" and "?" in m["content"] and same(m["content"]) and i + 1 < len(history)
+                and history[i + 1]["role"] == "user" and _affirmative(history[i + 1]["content"])):
+            return True
     return False

@@ -27,7 +27,10 @@ class Settings:
 
     deepgram_api_key: str = os.getenv("DEEPGRAM_API_KEY", "")
     deepgram_model: str = os.getenv("DEEPGRAM_MODEL", "nova-3")
-    deepgram_language: str = os.getenv("DEEPGRAM_LANGUAGE", "multi")  # Hindi-English code-switching
+    # "hi", not "multi": streaming multi NEVER emitted a lone "हां" (0/3 live clips) and heard बीस as "This", Indore as
+    # "In there"; hi got 6/6. On the 150-clip Hinglish test set hi also raised quantity accuracy 76% -> 85% and removed
+    # all 13 spurious "₹". English words still come through (in Devanagari or Roman), which the pipeline handles.
+    deepgram_language: str = os.getenv("DEEPGRAM_LANGUAGE", "hi")
 
     groq_api_key: str = os.getenv("GROQ_API_KEY", "")
     sarvam_api_key: str = os.getenv("SARVAM_API_KEY", "")

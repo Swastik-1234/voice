@@ -41,6 +41,9 @@ CONFIGS = {
     "no_boost": dict(smart="true", numerals=None, terms="none"),
     "no_smart_numerals": dict(smart="false", numerals="true", terms="none"),
     "numerals_safe_terms": dict(smart="false", numerals="true", terms="safe"),
+    # language=multi never emits a lone Hindi "हां" in streaming (0/3 live clips); hi got 6/6 short answers
+    "hi_numerals_safe_terms": dict(smart="false", numerals="true", terms="safe", lang="hi"),
+    "hi_numerals_no_terms": dict(smart="false", numerals="true", terms="none", lang="hi"),
 }
 
 
@@ -52,7 +55,7 @@ def safe_terms() -> list[str]:
 async def main(name: str):
     cfg = CONFIGS[name]
     rows = [json.loads(l) for l in open(D / "manifest.jsonl")]
-    params = [("model", "nova-3"), ("language", "multi"), ("smart_format", cfg["smart"]), ("punctuate", "true")]
+    params = [("model", "nova-3"), ("language", cfg.get("lang", "multi")), ("smart_format", cfg["smart"]), ("punctuate", "true")]
     if cfg["numerals"]:
         params.append(("numerals", cfg["numerals"]))
     params += [("keyterm", k) for k in {"all": keyterms(), "safe": safe_terms(), "none": []}[cfg["terms"]]]

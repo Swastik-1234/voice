@@ -20,8 +20,8 @@ def load(p):
         return np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768
 
 
-async def deepgram(rows):
-    params = [("model", "nova-3"), ("language", "multi"), ("smart_format", "false"), ("numerals", "true"),
+async def deepgram(rows, lang: str = "multi"):
+    params = [("model", "nova-3"), ("language", lang), ("smart_format", "false"), ("numerals", "true"),
               ("punctuate", "true")] + [("keyterm", k) for k in keyterms()]
     async with httpx.AsyncClient(timeout=60) as cl:
         out = []
