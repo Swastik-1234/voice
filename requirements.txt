@@ -9,3 +9,5 @@ onnxruntime
 soundfile
 rapidfuzz
 openai
+scikit-learn
+joblib

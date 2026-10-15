@@ -43,5 +43,14 @@ def is_probably_incomplete(text: str) -> bool:
     return False
 
 
-def silence_budget_ms(text: str) -> int:
+def silence_budget_ms(text: str, ctx: str = "") -> int:
+    """Silence to wait before replying. The trained detector (turn_model) decides when it is confident, given what
+    the agent just asked; otherwise the rule above. It can only shorten the wait on clear answers ("हां" to a
+    question, "बीस मीटर" to "कितने मीटर?") and lengthen it on clear mid-sentence pauses ("मुझे 500", "और")."""
+    from app.pipeline.turn_model import p_done
+    p = p_done(ctx, text) if settings.turn_model else None
+    if p is not None and p >= 0.85:
+        return settings.endpoint_silence_confident_ms
+    if p is not None and p <= 0.10:
+        return settings.endpoint_silence_incomplete_ms
     return settings.endpoint_silence_incomplete_ms if is_probably_incomplete(text) else settings.endpoint_silence_ms

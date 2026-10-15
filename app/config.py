@@ -72,6 +72,8 @@ class Settings:
     vad_threshold: float = 0.5
     endpoint_silence_ms: int = 400        # silence after a complete-sounding phrase
     endpoint_silence_incomplete_ms: int = 1100  # silence after "aur...", "toh...", "500..." etc.
+    endpoint_silence_confident_ms: int = 200     # the trained turn detector is sure the caller has finished
+    turn_model: bool = os.getenv("TURN_MODEL", "1") == "1"
     bargein_min_speech_ms: int = 350      # user must talk this long to interrupt the agent
 
     calls_dir: Path = field(default_factory=lambda: ROOT / "data" / "calls")

@@ -49,7 +49,7 @@ class DeepgramSTT(STTStream):
             # numerals + safe keyterms gave 70.6% with equal product/city accuracy.
             ("smart_format", "false"),
             ("numerals", "true"),
-            ("endpointing", 300),
+            ("endpointing", 100),           # we decide end-of-turn ourselves; this only makes Deepgram hand over text sooner (0.6 -> 0.4 s)
             ("vad_events", "true"),
         ]
         # Keyterm prompting biases recognition toward domain words (product names, units, cities):
