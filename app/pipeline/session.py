@@ -407,7 +407,7 @@ class CallSession:
             await self._maybe_rescue()
             return
         last_agent = next((m["content"] for m in reversed(self.history) if m["role"] == "assistant"), "")
-        budget = silence_budget_ms(text, last_agent)
+        budget = silence_budget_ms(text, last_agent, human_is_pitching=self.pb.ai_role == "customer")
         silence_ms = (self.now() - self.last_voice) * 1000 if not self.in_speech else 0
         stable_ms = (self.now() - self.last_text_change) * 1000
         # Path 1: the VAD hears silence. Path 2: VAD keeps firing (fan, TV, people nearby) but no new

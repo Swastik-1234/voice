@@ -340,9 +340,18 @@ def call_ending_tags(spoken: str, tags: list[str]) -> list[str]:
     """Outcome tags that really end the call. Personas sometimes tag a reply that still asks a question
     ("ये plan मेरे लिए कैसे काम करेगा? [[FOLLOW_UP]]"): that is a buying signal, not a goodbye, so the call goes on."""
     ending = [t for t in tags if t in ("END_CALL", "HANDOFF", "MEETING_BOOKED", "FOLLOW_UP")]
-    if ending and ending[0] != "MEETING_BOOKED" and spoken.rstrip().endswith("?"):
+    if not ending or ending[0] in ("MEETING_BOOKED", "HANDOFF"):
+        return ending
+    if spoken.rstrip().endswith("?"):
         return []
-    return ending
+    # a hang-up/brush-off must actually sound like one ("जल्दी बोलो।" was tagged END_CALL in simulation)
+    low = spoken.lower()
+    return ending if any(c in low for c in CLOSING_CUES) else []
+
+
+CLOSING_CUES = ["रखता", "रखती", "रख रहा", "रख रही", "फोन रख", "बाद में", "फिर बात", "bye", "बाय", "नमस्ते", "धन्यवाद",
+                "थैंक", "thank", "whatsapp", "व्हाट्सऐप", "व्हाट्सएप", "भेज दो", "भेज दीजिए", "भेजिए", "मत करना", "मत करो",
+                "नहीं चाहिए", "interested नहीं", "इंटरेस्टेड नहीं", "चलो ठीक", "अभी नहीं", "कट"]
 
 
 # how each supplier picks up the phone: the first second already tells the trainee who they are dealing with

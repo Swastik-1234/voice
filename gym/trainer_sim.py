@@ -121,7 +121,7 @@ async def main(a):
                 return await run_one(p, lv, talker, trainee_llm, state_llm, judge_llm, a.max_turns)
             except Exception as e:
                 return {"persona": p["id"], "level": lv, "error": str(e)[:200]}
-    results = await asyncio.gather(*[guarded(p, lv) for p in personas for lv in a.levels.split(",")])
+    results = await asyncio.gather(*[guarded(p, lv) for p in personas for lv in a.levels.split(",") for _ in range(a.reps)])
     out = Path("data/gym") / f"{time.strftime('%Y%m%d-%H%M%S')}-trainer-sim"
     out.mkdir(parents=True, exist_ok=True)
     (out / "results.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in results))
@@ -147,6 +147,7 @@ if __name__ == "__main__":
     ap.add_argument("--levels", default="strong,weak")
     ap.add_argument("--max-turns", type=int, default=9)
     ap.add_argument("--concurrency", type=int, default=2)
+    ap.add_argument("--reps", type=int, default=1, help="calls per persona per level (outcomes vary run to run)")
     ap.add_argument("--trainee", default="groq:qwen/qwen3.8-27b,groq:openai/gpt-oss-120b,sarvam:sarvam-105b")
     ap.add_argument("--state", default="groq:qwen/qwen3.8-27b,sarvam:sarvam-105b")
     asyncio.run(main(ap.parse_args()))

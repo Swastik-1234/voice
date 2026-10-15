@@ -43,12 +43,18 @@ def is_probably_incomplete(text: str) -> bool:
     return False
 
 
-def silence_budget_ms(text: str, ctx: str = "") -> int:
+def silence_budget_ms(text: str, ctx: str = "", human_is_pitching: bool = False) -> int:
     """Silence to wait before replying. The trained detector (turn_model) decides when it is confident, given what
     the agent just asked; otherwise the rule above. It can only shorten the wait on clear answers ("हां" to a
     question, "बीस मीटर" to "कितने मीटर?") and lengthen it on clear mid-sentence pauses ("मुझे 500", "और")."""
     from app.pipeline.turn_model import p_done
     p = p_done(ctx, text) if settings.turn_model else None
+    if human_is_pitching:
+        # practice calls: the HUMAN is the salesperson, pausing between sentences of a pitch. Never reply faster
+        # than usual (the detector was trained on short caller answers); only wait longer on "और…"/"तो…".
+        if p is not None and p <= 0.10 or is_probably_incomplete(text):
+            return settings.endpoint_silence_incomplete_ms
+        return settings.endpoint_silence_pitch_ms
     if p is not None and p >= 0.85:
         return settings.endpoint_silence_confident_ms
     if p is not None and p <= 0.10:
