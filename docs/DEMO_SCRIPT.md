@@ -1,41 +1,50 @@
-# 5-minute demo script (screen-record this)
+# Demo walkthrough (about 6 minutes)
 
-**Before recording:** run `scripts/start_all.sh`, open Chrome at http://localhost:8765, put on headphones,
-close noisy apps. Keep [docs/RESULTS.md](RESULTS.md) open in a second tab.
+Setup: Chrome, headphones, http://localhost:8765. Check the Control tower page says "All providers healthy"
+(Sarvam has credit).
 
-## 0:00 - 0:30 | The pitch (talk over the home page)
-"IndiaMART's own voice bot, VANI, handles about a lakh calls a day. Its three public failure modes are misheard
-quantities, similar-sounding products and names. I built a Hinglish voice agent from the orchestration layer up,
-plus a simulation gym that measures and trains it against exactly those failures."
+## 1. The problem, 20 s (on the Practice call page)
+"New executives learn on real suppliers and burn leads. This lets them practise on an AI supplier first, and get
+scored against one standard."
+Point at the five supplier cards (difficulty chips) and the brief on the right: goal = meeting at a specific time,
+plus the plan cheat-sheet (assumed: Rs 2,999/month + GST, 3-month minimum).
 
-## 0:30 - 2:00 | Live call: 📦 Buyer qualification → Anita ji
-Say, one line at a time:
-1. "Haan ji boliye."
-2. "Mujhe overlock silai machine chahiye." → *point at the Live state panel filling in*
-3. "Paanch sau." → **she asks for the unit** (number with no unit)
-4. "Pachaas piece." → **she reads it back: "50 piece, sahi?"**
-5. "Ludhiana delivery… aur… *(2-second pause)* …agle mahine tak." → **she waits through the pause** (Hinglish-aware endpointing)
-6. Interrupt her mid-sentence: "Ek minute, servo motor wali chahiye." → **she stops instantly** (barge-in)
-7. "Haan sahi hai, dhanyavaad." → call ends
+## 2. A bad call, ~1 min: show that the AI pushes back
+Pick **Sunil (angry, burned before)**. Start the call. He picks up: "हाँ, कौन? … फिर से कोई कंपनी वाला?"
+Do what a new executive does:
+- "Sir, main Rahul IndiaMART se, hamara Basic plan bahut accha hai, 30 BuyLeads, verified badge, visibility…"
+  (a long pitch, no questions)
+- When he complains about fake leads: "Nahi sir, IndiaMART pe aisa nahi hota."
 
-Then show the **scorecard** (rubric with timestamped evidence) and the **post-call audit** ("verified": an
-independent re-transcription agrees with the captured quantity). Point at the **latency panel**.
+Show: patience drops on the mood meter; he gets curt, then hangs up. The scorecard appears: low score, your own
+words quoted, "instead of … try …", and the reveal of what he was hiding (old plan sent tiny orders from other
+states).
 
-## 2:00 - 3:00 | 🎯 Trainer → Ramesh Patel (hard)
-Pitch badly for 20 seconds ("Sir TrustSEAL le lo, 55,000 ka, bahut leads milenge…"), let him get impatient,
-end the call, then show **"What Ramesh was hiding"**: a budget of ₹40k, a bad experience with irrelevant leads,
-and the real need for bulk garment buyers. "The rep never asked, so the scorecard shows exactly what discovery missed."
+## 3. A good call, ~2 min: same persona, different technique
+Start Sunil again.
+- "Namaste sir, Rahul IndiaMART se. Do minute hai aapke paas?"
+- He's angry: "Sorry sir, pichli baar jo hua uske liye maafi. Kya problem aayi thi exactly?"
+- Listen. Then: "Ab aap minimum quantity aur state ka filter laga sakte hain, sirf Gujarat-Maharashtra ke bulk buyers."
+- Price: "Teen hazaar mahine ka, teen mahine baad kabhi bhi band."
+- Close: "Kal shaam chhe baje bees minute? Hamare area manager filters set kar denge, koi commitment nahi."
 
-## 3:00 - 4:15 | The engineering story (RESULTS.md tab)
-* **Gym, same 30 scenarios:** full qualification 32% (Groq) → 80% (Sarvam) → **83%** with the confirmed-entity
-  lock; quantity accuracy → **93%**.
-* **STT:** keyword boosting made Deepgram hear "पीस" as "Pipe"; fixing the config raised quantity accuracy from
-  51% to 71%. **Fine-tuned Whisper on my real voice: 12% → 88%.**
-* **Failures caught:** SFT v1 leaked special tokens and my metric missed it, so I added the rule and an
-  assertion that aborts training. The DPO judge silently failed on rate limits, so pairs from failed judge
-  calls are dropped rather than guessed.
+Show: interest rises, the checklist ticks (real need ✓, hidden objection ✓, plan explained ✓, meeting asked ✓), he
+confirms the time and the call ends as **meeting booked**. Scorecard: higher score, strengths, one thing to
+practise next.
 
-## 4:15 - 5:00 | Fully on-device (http://localhost:8766)
-"Same agent, no cloud: our fine-tuned Whisper, the trained 4B student on MLX, Kokoro TTS, all on this
-MacBook." Make one short call. Close with the honest limitations: synthetic gym buyers, the DPO null result,
-template overfitting in ASR, and what I'd do with IndiaMART's real call data.
+Also point out: you can interrupt him mid-sentence and he stops (barge-in), and one-word answers work.
+
+## 4. Why the scores can be trusted, 1 min (Quality page)
+"Before any human used it, simulated expert and weak trainees called every persona: experts got 6/10 meetings,
+weak 0/10; scores 58 vs 18. These runs caught real bugs: a persona ending a call mid-question, and an evaluator
+crediting questions that were never asked." The overall is computed from weighted criteria in code, and every
+quote is checked to be the trainee's own words.
+
+## 5. Under the hood, 1 min (only if asked)
+- Latency panel: ~1.2-1.5 s per reply.
+- Call library: recording + transcript + scorecard for every session, so a senior trainer can review.
+- docs/PROMPTS.md: every prompt, generated from the code, with what changed and why.
+
+## Backup if something fails live
+- Mic/STT trouble: show a saved practice call in the Call library and its scorecard.
+- Voice provider out of credit: calls fall back to Groq (replies) and an on-device voice automatically; say so.
