@@ -190,6 +190,10 @@ class CallSession:
 
         # current reply
         self.reply_task: asyncio.Task | None = None
+        # two-stage barge-in: pause the agent's voice the moment the caller starts talking over it (VAD + loudness),
+        # then either confirm with STT words (stop for good) or resume (cough, "hmm", background)
+        self.paused_at: float | None = None
+        self.false_pauses = 0                     # per reply; after 2 we stop soft-pausing (speakerphone echo)
         self.tts_stream = None
         self.play_start: float | None = None      # call-time (s) when current reply audio began
         self.play_end: float = 0.0                # call-time (s) when queued audio finishes playing
@@ -280,6 +284,7 @@ class CallSession:
                         self.turn_start = t - self.speech_run_ms / 1000
                 if self.in_speech:
                     self.user_segments[-1][1] = t
+                await self._maybe_soft_pause()
                 await self._maybe_barge_in()
             else:
                 self.silence_run_ms += FRAME_MS
@@ -296,10 +301,43 @@ class CallSession:
         return bool(self.agent_text_now and text and fuzz.partial_ratio(text.lower(), self.agent_text_now.lower()) >= 80
                     and len(text) >= 6)
 
+    async def _maybe_soft_pause(self):
+        """Stage 1 (~0.3 s): the caller's own loud voice over ours -> pause playback now, like a person stopping
+        mid-word. STT words lag speech by 0.4-1.5 s, so waiting for them made the agent finish its sentence first."""
+        if (self.state != "speaking" or self.paused_at is not None or not self.user_level or self.false_pauses >= 2
+                or self.speech_run_ms < 300 or len(self.frame_rms) < 10):
+            return
+        if float(np.percentile(self.frame_rms[-10:], 75)) < 0.6 * self.user_level:
+            return                                 # quiet: background voice or our own echo, not the caller
+        self.paused_at = self.now()
+        await self.send_json({"type": "pause"})
+        await self._event("soft_pause")
+
+    async def _resume_if_false_alarm(self):
+        """Stage 2 timeout: no confirmed words -> it was a cough/"hmm"; continue exactly where we paused."""
+        now = self.now()
+        if self.in_speech or now - self.paused_at < 1.3 or now - self.last_voice < 0.6:
+            return
+        gap = now - self.paused_at
+        self.play_end += gap
+        if self.agent_segments:
+            self.agent_segments[-1][1] += gap
+        self.paused_at = None
+        self.false_pauses += 1
+        await self.send_json({"type": "resume"})
+        await self._event("resumed")
+
+    def _loud_burst(self, seg) -> bool:
+        """The caller's own voice, close to the mic: >= 0.4 s and at least 60% of their usual loudness."""
+        if not self.user_level or seg[1] - seg[0] < 0.4:
+            return False
+        frames = self.frame_rms[int(seg[0] * 1000 / FRAME_MS): int(seg[1] * 1000 / FRAME_MS) + 1]
+        return bool(frames) and float(np.percentile(frames, 75)) >= 0.6 * self.user_level
+
     def _real_words(self) -> list[str]:
         """Words heard since the last commit that are not backchannels and not an echo of the agent."""
         text = self._turn_text()
-        if self.agent_text_now and text and fuzz.partial_ratio(text.lower(), self.agent_text_now.lower()) >= 80:
+        if self._is_echo():
             return []                      # we're hearing our own voice through the caller's speakers
         words = text.lower().replace(".", " ").replace(",", " ").replace("?", " ").split()
         return [w for w in words if w not in BACKCHANNEL]
@@ -309,9 +347,16 @@ class CallSession:
         the room and our own echo produce VAD energy but few confident words)."""
         if self.state not in ("speaking", "thinking"):
             return
-        if self.speech_run_ms < settings.bargein_min_speech_ms and not self.in_speech:
+        # STT words arrive 0.4-1 s AFTER the speech. Requiring the caller to still be talking at that moment meant a
+        # short interruption ("No, should be 5") was never acted on: the agent finished its sentence first. Accept
+        # words from a speech burst that ended up to 1.5 s ago, as long as the burst itself was real speech (>= 0.3 s).
+        seg = self.user_segments[-1] if self.user_segments else None
+        recent = self.in_speech or (seg is not None and self.now() - seg[1] < 1.5)
+        if not recent or seg is None or (seg[1] - seg[0]) < 0.3 and not self.in_speech:
             return
         need = 2 if self.user_level else 3        # uncalibrated: can't tell caller from background yet
+        if need == 2 and self._loud_burst(seg):
+            need = 1                              # one clear word spoken loudly into the mic ("ruko", "sir") is enough
         # words starting within 0.8 s of the turn we just cut are the SAME sentence (we committed mid-utterance):
         # one word is enough evidence, and the undo below merges them back into that turn
         continuation = (self.state == "thinking" and self.first_new_word is not None
@@ -406,6 +451,13 @@ class CallSession:
                 log.exception("turn loop")
 
     async def _tick(self):
+        if self.paused_at is not None:
+            if self.state != "speaking":
+                self.paused_at = None
+            else:
+                await self._resume_if_false_alarm()
+                if self.paused_at is not None:
+                    return                         # paused: playback clock is frozen on the client
         # finish "speaking" when the client has played out all queued audio
         if self.state in ("speaking", "thinking") and self.reply_task and self.reply_task.done() \
                 and self.now() >= self.play_end:
@@ -774,6 +826,7 @@ class CallSession:
                     m.tts_ttfb_ms = round((time.monotonic() - getattr(stream, "first_push", time.monotonic())) * 1000)
                     if t_last_voice is not None:
                         m.voice_to_voice_ms = round((self.now() - t_last_voice) * 1000)
+                self.false_pauses = 0
                 await self._set_state("speaking")
             dur = len(chunk) / 2 / settings.tts_sample_rate
             self.rec.add_agent(self.play_end, chunk, settings.tts_sample_rate)
@@ -813,8 +866,10 @@ class CallSession:
         if self.tts_stream:
             await self.tts_stream.cancel()
         await self.send_json({"type": "clear"})        # client drops queued audio instantly
+        stopped_at = self.paused_at if self.paused_at is not None else self.now()   # audio stopped at the pause
+        self.paused_at = None
         if was == "speaking":
-            played = max(0.0, self.now() - (self.play_start or self.now()))
+            played = max(0.0, stopped_at - (self.play_start or stopped_at))
             heard = self.tts_stream.spoken_text_until(played) if self.tts_stream else ""
             # the model must only remember what the caller actually HEARD
             self.history.append({"role": "assistant", "content": (heard + " —").strip()})

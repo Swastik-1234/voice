@@ -101,7 +101,12 @@ function playPcm(buf) {
 }
 function clearPlayback() {           // barge-in: drop everything queued, instantly
   sources.forEach(s => { try { s.stop(); } catch (_) {} }); sources = []; playHead = 0;
+  if (playCtx && playCtx.state === "suspended") playCtx.resume();
 }
+// two-stage barge-in: the server pauses us the instant the caller talks over the agent, then resumes (false alarm)
+// or sends "clear" (real interruption). Suspending the context freezes the schedule, so resume continues mid-word.
+function pausePlayback() { if (playCtx && playCtx.state === "running") playCtx.suspend(); }
+function resumePlayback() { if (playCtx && playCtx.state === "suspended") playCtx.resume(); }
 
 // ================================================================= call lifecycle
 async function startCall() {
@@ -136,6 +141,8 @@ function onEvent(m) {
     case "user_final": $("partial").textContent = ""; addMsg("user", m.text, `${mode === "trainer" ? "you (rep)" : "caller"} · asr ${m.confidence}`); break;
     case "agent_text": if (m.text) addMsg("assistant", m.text, m.interrupted ? "Asha · interrupted" : (mode === "trainer" ? "customer (AI)" : "Asha"), m.interrupted); break;
     case "clear": clearPlayback(); break;
+    case "pause": pausePlayback(); break;
+    case "resume": resumePlayback(); break;
     case "user_retract": { const u = [...document.querySelectorAll("#transcript .msg.user")].pop(); if (u) u.remove(); break; }
     case "slots": renderLead(m.slots); if (m.sentiment) $("sentiment").textContent = m.sentiment; break;
     case "metrics": addLatency(m); break;
