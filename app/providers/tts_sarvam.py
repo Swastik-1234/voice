@@ -77,8 +77,9 @@ def shorten_pauses(pcm: bytes, rate: int, max_ms: int = 260, to_ms: int = 200) -
 
 
 class SarvamTTSStream(TTSStream):
-    def __init__(self, speaker: str):
+    def __init__(self, speaker: str, pace: float | None = None):
         self.speaker = speaker
+        self.pace = pace or settings.sarvam_tts_pace
         self.queue: asyncio.Queue = asyncio.Queue()
         self.cancelled = False
         self.error: str | None = None
@@ -100,7 +101,7 @@ class SarvamTTSStream(TTSStream):
             self.ws = await connect(URL.format(model=settings.sarvam_tts_model), max_size=None,
                                     additional_headers={"Api-Subscription-Key": settings.sarvam_api_key})
             await self.ws.send(json.dumps({"type": "config", "data": {
-                "model": settings.sarvam_tts_model, "language_code": "hi-IN", "speaker": self.speaker, "pace": settings.sarvam_tts_pace,
+                "model": settings.sarvam_tts_model, "language_code": "hi-IN", "speaker": self.speaker, "pace": self.pace,
                 "speech_sample_rate": settings.tts_sample_rate, "output_audio_codec": "linear16",
                 "min_buffer_size": 30, "max_chunk_length": 250}}))
             self._ready.set()
@@ -194,8 +195,15 @@ class SarvamTTSStream(TTSStream):
 class SarvamTTS(TTS):
     out_of_credit = False
 
+    def __init__(self):
+        self.pace = settings.sarvam_tts_pace       # per call: the caller can ask us to speak faster/slower
+
+    def set_pace(self, delta: float) -> float:
+        self.pace = round(min(1.5, max(0.8, self.pace + delta)), 2)
+        return self.pace
+
     async def new_stream(self, voice_id: str, language: str = "hi") -> SarvamTTSStream:
         # "<bulbul speaker>:<fallback voice id>" (per-persona voices) or a plain playbook voice id
         if ":" in voice_id:
-            return SarvamTTSStream(voice_id.split(":", 1)[0])
-        return SarvamTTSStream(VOICE_MAP.get(voice_id, "neha"))
+            return SarvamTTSStream(voice_id.split(":", 1)[0], self.pace)
+        return SarvamTTSStream(VOICE_MAP.get(voice_id, "neha"), self.pace)

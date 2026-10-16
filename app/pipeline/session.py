@@ -42,9 +42,14 @@ MARKDOWN = re.compile(r"[*_#`]+")          # never let TTS read "asterisk asteri
 NARRATION = re.compile(r"^\s*(the (user|caller|buyer|customer)\b|user:|assistant:|note:|\(|summary:)", re.I)
 # Hard cap per reply (~8-10 s of speech). Prompts ask for 20 words, but the LLM still produced 20-38 s monologues
 # on a live call ("रुको, रुको"); the cap is enforced here, after the sentence that crosses it.
-MAX_REPLY_CHARS, MAX_REPLY_SENTENCES = 140, 3
+MAX_REPLY_CHARS, MAX_REPLY_SENTENCES = 110, 3
 # The caller wants to end the call: answer with one goodbye, never another pitch (a live call repeated the same
 # WhatsApp message five times while the caller said "call cut kijiye").
+# "speed badhaiye", "bahut dheere bol rahe ho", "aur tez": the caller controls our speaking rate (a live caller asked
+# 3 times; the agent SAID "main jaldi batati hoon" but the voice speed never changed)
+FASTER = re.compile(r"(speed|स्पीड)(\s+\S+){0,2}\s*(बढ़ा|badha|increase)|(धीरे|dheere|slow)\s*(बोल|bol)\s*(रहे|rahe|रही|rahi)|"
+                    r"(तेज़|तेज|tez|fast)\s*(बोल|bol)|और\s*तेज़?|aur\s*tez|जल्दी\s*(बोलि|बोलो)", re.I)
+SLOWER = re.compile(r"(धीरे|dheere|slow)\s*(बोलिए|बोलो|boliye|bolo|please)|(बहुत|bahut)\s*(तेज़|तेज|fast|tez)\s*(बोल|bol)", re.I)
 HANGUP = re.compile(r"(call|कॉल|फ़?ोन|phone)\s*(cut|कट|रख|disconnect)|रख\s*(दीजिए|दो|दीजिये|देता|दीजिएगा)|फ़?ोन\s*रखिए|(?<!ध्यान )(?<!ध्यान में )(?<![\u0900-\u097F])रखिए(?![\u0900-\u097F])|"
                     r"\bbye\b|(?<![\u0900-\u097F])बाय(?![\u0900-\u097F])|disconnect|(?<!ध्यान )(?<!ध्यान में )(?<![\u0900-\u097F])रखो(?![\u0900-\u097F])", re.I)
 SELLER_ALLOWED_RUPEES = {2999.0, 100.0, 3539.0}         # plan price, ~per BuyLead, price incl. GST
@@ -582,6 +587,16 @@ class CallSession:
         self.turn_held = False
         self.metrics.append(m)
         hints = call_state.hints_for_turn(self.pb, text, conf, self.low_conf_streak)
+        speed = getattr(self.tts, "set_pace", None)
+        if speed and (FASTER.search(text) or SLOWER.search(text)):
+            new = speed(+0.15 if FASTER.search(text) and not SLOWER.search(text) else -0.15)
+            await self._event("speech_rate", detail=f"pace {new:.2f}")
+            hints += "\nThe caller asked you to change your speaking speed; it has been changed. Just say 'जी' and continue."
+        prev_user = [m["content"] for m in self.history[:-1] if m["role"] == "user"]
+        if any(len(text) > 25 and fuzz.token_set_ratio(text, p) >= 55 for p in prev_user[-4:]):
+            # the caller is asking the same thing again: our last answer missed it (live call: asked 4x)
+            hints += ("\nREPEATED QUESTION: the caller already asked this and your answer did not address it. Answer "
+                      "EXACTLY what they are asking now, in different words, in one or two sentences.")
         self.slot_snapshots.append(json.dumps(self.pb.slots, sort_keys=True, ensure_ascii=False))
         if self.pb.ai_role == "agent" and len(self.slot_snapshots) >= 4 and len(set(self.slot_snapshots[-4:])) == 1:
             # three caller turns in a row added nothing: stop re-asking, move to another channel
@@ -651,7 +666,7 @@ class CallSession:
         audio_task = asyncio.create_task(self._pump_audio(self.tts_stream, m, t_last_voice))
         full, buf, first_tok, first_push = "", "", None, None
         rest, pushed_first, guarded = "", False, None
-        sentences, spoken_chars, capped = 0, 0, False
+        sentences, total_chars, capped = 0, 0, False
         ack_stripped = False
         try:
             async for tok in self.llm.stream(msgs):
@@ -695,17 +710,18 @@ class CallSession:
                         first_push = time.monotonic()
                         self.tts_stream.first_push = first_push
                     phrase = MARKDOWN.sub("", phrase)
+                    total_chars += len(phrase)
+                    if not mt.group(2) and (total_chars >= MAX_REPLY_CHARS or sentences >= MAX_REPLY_SENTENCES):
+                        capped = True               # say up to this sentence, then stop (counted BEFORE grouping:
+                                                    # grouped text used to bypass the cap -> 27-41 s monologues)
                     if sentence_only and first_push is not None and pushed_first:
                         # after the first sentence, collect the rest and synthesise it as ONE segment: the LLM finishes
                         # long before sentence 1 has played, and one segment keeps the intonation continuous
                         rest += phrase
-                        if len(rest) < 160:
+                        if len(rest) < 160 and not capped:
                             continue
                         phrase, rest = rest, ""
                     pushed_first = True
-                    spoken_chars += len(phrase)
-                    if not mt.group(2) and (spoken_chars >= MAX_REPLY_CHARS or sentences >= MAX_REPLY_SENTENCES):
-                        capped = True               # say this sentence, then stop: monologues lose phone calls
                     safe = self._guard(phrase)
                     if safe:
                         await self._event("guard_ungrounded", detail=phrase.strip()[:80])

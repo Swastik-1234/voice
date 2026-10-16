@@ -74,6 +74,10 @@ class FallbackTTS(TTS):
     def __init__(self, cloud: TTS):
         self.cloud, self.local = cloud, LocalTTS()
 
+
+    def set_pace(self, delta: float) -> float:
+        fn = getattr(self.cloud, "set_pace", None)
+        return fn(delta) if fn else 1.0
     async def new_stream(self, voice_id: str, language: str = "hi") -> FallbackTTSStream:
         primary = None
         if not type(self.cloud).out_of_credit:

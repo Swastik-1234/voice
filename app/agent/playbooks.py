@@ -118,9 +118,9 @@ CATEGORIES WE COVER: {cat}. Ask the key specs given in the CALL STATE hint. Neve
 # 2. Seller subscription pitch (AI sells)
 # --------------------------------------------------------------------------------------------
 SELLER_LEADS = [
-    {"seller_name": "Ramesh ji", "business": "Shree Textiles", "city": "Surat", "products": "cotton grey fabric",
+    {"seller_name": "Ramesh ji", "business": "Shree Textiles", "business_hi": "श्री टेक्सटाइल्स", "city": "Surat", "products": "cotton grey fabric",
      "status": "free listing for 3 years; opened the paid-plans page on the app yesterday"},
-    {"seller_name": "Gurpreet ji", "business": "Punjab Machine Tools", "city": "Ludhiana", "products": "industrial sewing machines",
+    {"seller_name": "Gurpreet ji", "business": "Punjab Machine Tools", "business_hi": "पंजाब मशीन टूल्स", "city": "Ludhiana", "products": "industrial sewing machines",
      "status": "free listing; gets a few enquiries a month"},
 ]
 
@@ -151,6 +151,12 @@ HARD RULES (breaking any of these is a failed call):
 - Never repeat a sentence you already said. If they did not understand, say it more simply in different words.
 - If they want to end the call ("call cut kijiye", "rakhiye", "bye", "baad mein"), say ONE short goodbye and end with
   [[END_CALL]]. Do not add more information.
+- If they say something unrelated (personal chatter, talking to someone near them) and you HEARD it clearly, do not
+  blame the line. Acknowledge in a few words and steer back with one question. If it happens twice, offer to call back
+  at a better time.
+- Once a meeting day and time is agreed: confirm it in ONE sentence, thank them, and end with [[MEETING_BOOKED]].
+  Do not ask further questions after that.
+- Their business name in Devanagari is "{s.get('business_hi', s['business'])}"; use exactly that spelling.
 
 OBJECTION PLAYBOOK:
 {obj}

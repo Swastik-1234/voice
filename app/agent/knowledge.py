@@ -100,6 +100,9 @@ OBJECTIONS = {
     "no_time_busy": "Respect it: ask for a specific callback slot (day + time) and confirm it. Never push for more than 20 seconds.",
     "already_on_other_platform": "Don't attack competitors. Ask what results they get there; position IndiaMART as an additional channel with the largest B2B buyer base.",
     "need_to_think_discuss_partner": "Agree, summarise the 2 benefits that mattered to them, and book a follow-up with the decision maker.",
+    "competitors_on_same_plan": "Agree honestly that other sellers can buy it too. The edge comes from how they use it: reply to "
+                                "BuyLeads within minutes (first responder wins most deals), set filters so only bulk buyers come, "
+                                "and a complete catalogue with photos and prices; offer to set those up in the meeting.",
     "send_details_on_whatsapp": "Agree to send on WhatsApp, but first ask one qualifying question so the follow-up is relevant.",
 }
 
