@@ -33,6 +33,13 @@ SCRIPTS = {
         "Apne factory ke use ke liye hai.",
         "Theek hai, dhanyavaad.",
     ],
+    "seller_pitch": [      # the caller lines from a real call where the agent monologued, invented a plan and wouldn't hang up
+        "Ji haan, boliye.",
+        "Main cotton ka kapda bechta hoon, mostly local customers hain.",
+        "Theek hai, thoda rate kam karke bataiye.",
+        "Nahi, usko aap bees hazaar karke de dijiye.",
+        "Accha theek hai, abhi call cut kijiye.",
+    ],
     "trainer": [
         "Namaste sir, main Rahul bol raha hoon IndiaMART se. Kya abhi do minute baat ho sakti hai?",
         "Sir pichla IndiaMART ka experience kaisa raha? Kya problem aayi thi?",

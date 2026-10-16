@@ -95,7 +95,7 @@ def plan_text() -> str:
 
 
 OBJECTIONS = {
-    "price_too_high": "Acknowledge, then reframe as cost per lead/order: e.g. 20 BuyLeads a week ~ 1000 a year; one converted order often covers the year. Offer the smaller plan instead of discounting.",
+    "price_too_high": "Acknowledge, then reframe: Rs 2,999 a month is about Rs 100 per BuyLead; one converted order usually covers months of the plan. The price is fixed: never discount or invent a cheaper plan.",
     "bad_lead_quality_before": "Empathise, ask which category and what went wrong. Explain lead filtering by category/city/quantity and buyer verification; offer to set lead preferences together.",
     "no_time_busy": "Respect it: ask for a specific callback slot (day + time) and confirm it. Never push for more than 20 seconds.",
     "already_on_other_platform": "Don't attack competitors. Ask what results they get there; position IndiaMART as an additional channel with the largest B2B buyer base.",

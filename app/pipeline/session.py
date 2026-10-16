@@ -40,6 +40,16 @@ TAG_RE = re.compile(r"\[\[([A-Z_]+)\]\]")
 MARKDOWN = re.compile(r"[*_#`]+")          # never let TTS read "asterisk asterisk"
 # guard against the model narrating instead of speaking ("The user confirmed...", "Note: ...")
 NARRATION = re.compile(r"^\s*(the (user|caller|buyer|customer)\b|user:|assistant:|note:|\(|summary:)", re.I)
+# Hard cap per reply (~8-10 s of speech). Prompts ask for 20 words, but the LLM still produced 20-38 s monologues
+# on a live call ("रुको, रुको"); the cap is enforced here, after the sentence that crosses it.
+MAX_REPLY_CHARS, MAX_REPLY_SENTENCES = 140, 3
+# The caller wants to end the call: answer with one goodbye, never another pitch (a live call repeated the same
+# WhatsApp message five times while the caller said "call cut kijiye").
+HANGUP = re.compile(r"(call|कॉल|फ़?ोन|phone)\s*(cut|कट|रख|disconnect)|रख\s*(दीजिए|दो|दीजिये|देता|दीजिएगा)|फ़?ोन\s*रखिए|(?<!ध्यान )(?<!ध्यान में )(?<![\u0900-\u097F])रखिए(?![\u0900-\u097F])|"
+                    r"\bbye\b|(?<![\u0900-\u097F])बाय(?![\u0900-\u097F])|disconnect|(?<!ध्यान )(?<!ध्यान में )(?<![\u0900-\u097F])रखो(?![\u0900-\u097F])", re.I)
+SELLER_ALLOWED_RUPEES = {2999.0, 100.0, 3539.0}         # plan price, ~per BuyLead, price incl. GST
+SELLER_FORBIDDEN = re.compile(r"पेमेंट\s*(मिल|आ\s*गया|हो\s*गया)|payment\s*(received|mil)|एक्टिव\s*हो|activate|डिस्काउंट\s*(दे|मिल)|"
+                              r"discount\s*(de|mil)|लिंक\s*भेज|link\s*bhej|कस्टम\s*(मिनी\s*)?प्लान|custom\s*plan", re.I)
 PHRASE_END = re.compile(r"([.!?।]+[\"')]?\s)|(,\s)")
 BACKCHANNEL = {"haan", "haa", "ha", "ji", "hmm", "hm", "ok", "okay", "achha", "accha", "theek", "hai", "han",
                "हाँ", "हां", "जी", "हम्म", "ओके", "अच्छा", "ठीक", "है", "yes", "yeah", "right",
@@ -526,7 +536,10 @@ class CallSession:
                       "Do NOT repeat the same question. Offer to continue on WhatsApp ([[WHATSAPP]]) or a human colleague.")
         self._spawn_state_update()
         await self._set_state("thinking")
-        self.reply_task = asyncio.create_task(self._reply(hints, m, t_last_voice=self.last_voice))
+        if self.pb.ai_role == "agent" and HANGUP.search(text):
+            self.reply_task = asyncio.create_task(self._goodbye())
+        else:
+            self.reply_task = asyncio.create_task(self._reply(hints, m, t_last_voice=self.last_voice))
         m.ack_ms, self._pending_ack_ms = getattr(self, "_pending_ack_ms", 0), 0
 
     def _guard(self, phrase: str) -> str | None:
@@ -534,6 +547,14 @@ class CallSession:
         the enquiry). When STT garbles "ढाई हज़ार मीटर" into "Dehai haza meter", the LLM fills the gap with an
         invented value ("तो 100 मीटर, सही है?", "दिल्ली में?"), and a "yes" from a distracted caller turns that
         into a wrong lead. Returns a safe re-ask to speak instead, or None if the phrase is grounded."""
+        if self.pb.id == "seller_pitch":
+            if SELLER_FORBIDDEN.search(phrase):
+                return "ये सब हम मीटिंग में आराम से सेट कर देंगे। आपके लिए कल कौन सा टाइम ठीक रहेगा?"
+            for m in re.finditer(r"(?:₹|rs\.?|रु\.?)\s*([\d,]+)|([\d,]+)\s*(?:रुपये|रुपए|rupees|rs\b|₹)", phrase, re.I):
+                v = float((m.group(1) or m.group(2)).replace(",", "") or 0)
+                if v and v not in SELLER_ALLOWED_RUPEES:
+                    return "प्लान 2,999 रुपये महीने का है, प्लस GST, और ये रेट फिक्स है।"
+            return None
         if self.pb.id != "buyer_qualification":
             return None
         callers = [m["content"] for m in self.history if m["role"] == "user"]
@@ -577,10 +598,11 @@ class CallSession:
         audio_task = asyncio.create_task(self._pump_audio(self.tts_stream, m, t_last_voice))
         full, buf, first_tok, first_push = "", "", None, None
         rest, pushed_first, guarded = "", False, None
+        sentences, spoken_chars, capped = 0, 0, False
         ack_stripped = False
         try:
             async for tok in self.llm.stream(msgs):
-                if guarded:
+                if guarded or capped:
                     break
                 if first_tok is None:
                     first_tok = time.monotonic()
@@ -611,6 +633,8 @@ class CallSession:
                     if not mt or (mt.group(2) and mt.end() < min_comma):
                         break
                     phrase, buf = buf[: mt.end()], buf[mt.end():]
+                    if not mt.group(2):
+                        sentences += 1
                     if NARRATION.match(phrase):
                         await self._event("narration_dropped", detail=phrase.strip()[:80])
                         continue
@@ -626,6 +650,9 @@ class CallSession:
                             continue
                         phrase, rest = rest, ""
                     pushed_first = True
+                    spoken_chars += len(phrase)
+                    if not mt.group(2) and (spoken_chars >= MAX_REPLY_CHARS or sentences >= MAX_REPLY_SENTENCES):
+                        capped = True               # say this sentence, then stop: monologues lose phone calls
                     safe = self._guard(phrase)
                     if safe:
                         await self._event("guard_ungrounded", detail=phrase.strip()[:80])
@@ -634,10 +661,16 @@ class CallSession:
                     phrase = spoken_hindi(phrase) if sentence_only else phrase
                     self.agent_text_now += phrase
                     await self.tts_stream.push_text(phrase)
+                    if capped:
+                        break
             buf = MARKDOWN.sub("", TAG_RE.sub("", buf)).strip()
             if NARRATION.match(buf):
                 buf = ""
             buf = (rest + " " + buf).strip()
+            if capped:
+                # keep any tag the model already emitted; drop the unspoken remainder (and remember only what was said)
+                tags_seen = TAG_RE.findall(normalize_tags(full))
+                buf, full = "", self.agent_text_now + "".join(f"[[{x}]]" for x in tags_seen)
             if buf and not guarded:
                 safe = self._guard(buf)
                 if safe:
@@ -707,6 +740,11 @@ class CallSession:
         self.rec.add_agent(start, pcm, settings.tts_sample_rate)
         self.play_end = self.agent_segments[-1][1]
         await self.send_audio_out(pcm)
+
+    async def _goodbye(self):
+        await self._event("caller_ended")
+        await self._speak("जी, बिल्कुल। समय देने के लिए धन्यवाद, नमस्ते।", None)
+        self.pending_tags = ["END_CALL"]
 
     async def _speak(self, text: str, metrics: TurnMetrics | None):
         """Speak fixed text (the opening line), still streamed and interruptible."""

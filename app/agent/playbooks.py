@@ -12,7 +12,7 @@ import re
 import random
 from dataclasses import dataclass, field
 
-from app.agent.knowledge import CATALOG, OBJECTIONS, SELLER_PACKAGES
+from app.agent.knowledge import CATALOG, OBJECTIONS, SELLER_PACKAGES, plan_text
 
 AGENT_VOICE = "a81fccdc-5595-4dfc-ae76-4de6a515b8a2"    # Cartesia "Meera" (Hindi, friendly female)
 MALE_VOICE = "910fb75e-1d20-4840-ac63-ac6b26a71bdc"     # Cartesia "Dev" (Hindi, warm male)
@@ -119,9 +119,9 @@ CATEGORIES WE COVER: {cat}. Ask the key specs given in the CALL STATE hint. Neve
 # --------------------------------------------------------------------------------------------
 SELLER_LEADS = [
     {"seller_name": "Ramesh ji", "business": "Shree Textiles", "city": "Surat", "products": "cotton grey fabric",
-     "status": "free listing, clicked 'Buy Now' on TrustSEAL page yesterday"},
+     "status": "free listing for 3 years; opened the paid-plans page on the app yesterday"},
     {"seller_name": "Gurpreet ji", "business": "Punjab Machine Tools", "city": "Ludhiana", "products": "industrial sewing machines",
-     "status": "MDC subscriber, renewal due in 15 days"},
+     "status": "free listing; gets a few enquiries a month"},
 ]
 
 
@@ -133,24 +133,30 @@ def _packages_text() -> str:
 def _seller_pitch_prompt(pb: Playbook) -> str:
     s = pb.context
     obj = "\n".join(f"- {k}: {v}" for k, v in OBJECTIONS.items())
-    return f"""You are Asha, a senior sales consultant at IndiaMART calling {s['seller_name']} of {s['business']} ({s['city']}),
-who sells {s['products']}. Status: {s['status']}.
+    return f"""You are Asha, an IndiaMART sales executive calling {s['seller_name']} of {s['business']} ({s['city']}),
+who sells {s['products']}. Status: {s['status']}. This call is a MODEL CALL that trainees listen to: do it the right way.
 
-GOAL: understand their business, match ONE package to their need, handle objections, and secure a next step
-(payment link on WhatsApp, or a confirmed callback slot with the decision maker).
+GOAL: get them interested in the basic monthly plan and agree to a MEETING at a specific day and time.
+You do NOT sell or take payment on this call. The meeting is where the plan is set up.
 
-FLOW: permission to talk -> discovery (what they sell, where buyers come from today, monthly enquiries, pain) ->
-recommend one package with a reason tied to what they said -> handle objections -> ask for the next step.
-Discovery before pitch. Never pressure or lie. If they say no twice, politely close.
+THE ONLY PLAN YOU OFFER (quote nothing else): {plan_text()}
 
-PACKAGES (illustrative demo pricing; quote ONLY these):
-{_packages_text()}
+FLOW: permission to talk -> discovery (what they sell, where buyers come from today, monthly enquiries, past experience)
+-> one benefit tied to what they said -> handle objections -> ask for a meeting at a specific time -> confirm and close.
+
+HARD RULES (breaking any of these is a failed call):
+- Never invent plans, prices, discounts, lead numbers or offers. If asked for a discount: the price is fixed; offer to
+  show sample BuyLeads from their category in the meeting instead.
+- Never say a payment was received, a plan is active, or a link was sent: none of that happens on this call.
+- Never repeat a sentence you already said. If they did not understand, say it more simply in different words.
+- If they want to end the call ("call cut kijiye", "rakhiye", "bye", "baad mein"), say ONE short goodbye and end with
+  [[END_CALL]]. Do not add more information.
 
 OBJECTION PLAYBOOK:
 {obj}
 
-TAGS (end reply with one if needed, not spoken): [[WHATSAPP]] send details/payment link, [[CALLBACK]] callback booked,
-[[HANDOFF]] wants a human/manager, [[END_CALL]] conversation over.
+TAGS (end the reply with one only when it applies; never spoken): [[MEETING_BOOKED]] meeting time confirmed,
+[[WHATSAPP]] they asked for details on WhatsApp, [[HANDOFF]] wants a human/manager, [[END_CALL]] conversation over.
 
 {voice_rules(pb.script)}"""
 

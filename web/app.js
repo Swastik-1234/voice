@@ -54,7 +54,7 @@ function fillPersonas() {
   document.querySelectorAll("#personas .persona").forEach(b => b.onclick = () => {
     if (ws) return;
     document.querySelectorAll("#personas .persona").forEach(x => x.classList.remove("on"));
-    b.classList.add("on"); scenario = b.dataset.id;
+    b.classList.add("on"); scenario = b.dataset.id; renderBrief();
   });
   $("leadTitle").firstChild.textContent = mode === "trainer" ? "Supplier mood " : mode === "seller_pitch" ? "Deal notes " : "Lead capture ";
   renderLead({});
@@ -173,7 +173,11 @@ function fmtVal(v) {
 function renderBrief() {
   $("briefCard").classList.toggle("hidden", mode !== "trainer" || !plan);
   if (mode !== "trainer" || !plan) return;
-  $("brief").innerHTML = `<p style="margin:0 0 10px;font-size:14px"><b>Goal:</b> get the supplier interested in the plan and agree to a <b>meeting at a specific time</b>.</p>
+  const p = (modes.trainer || []).find(x => x.id === scenario) || {};
+  $("brief").innerHTML = `<p style="margin:0 0 8px;font-size:14px"><b>You are</b> an IndiaMART sales executive. <b>${esc(p.name || "The supplier")}</b> already sells on IndiaMART with a <b>free listing</b>: ${esc(p.about || "")}</p>
+    <p style="margin:0 0 8px;font-size:14px"><b>You are selling</b> the IndiaMART paid subscription below, <b>not</b> buying or selling their products.</p>
+    <p style="margin:0 0 10px;font-size:14px"><b>Goal:</b> get them interested and agree to a <b>meeting at a specific time</b>.<br>
+    <span class="muted">Try opening with: "Namaste, main ___ IndiaMART se bol raha/rahi hoon. Kya do minute baat ho sakti hai?"</span></p>
     <div class="plan"><b>${esc(plan.name)}</b><div class="muted" style="font-size:13px;margin:2px 0 8px">${esc(plan.price)}</div>
     <ul class="clean" style="font-size:13px">${plan.benefits.map(b => `<li>${esc(b)}</li>`).join("")}</ul>
     <div class="muted" style="font-size:12px;margin-top:8px">Suits ${esc(plan.suits)}. Meeting = ${esc(plan.meeting)}.</div></div>`;
