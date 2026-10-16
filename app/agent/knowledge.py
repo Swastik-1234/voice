@@ -190,6 +190,13 @@ TRADE_WORDS = ["meter", "scheduled", "unscheduled", "inch", "mm", "diameter", "r
                "quotation", "GST", "sample", "brand", "dozen", "box", "kg", "WhatsApp"]
 
 
+# Practice calls: the TRAINEE pitches in long English-heavy Hinglish. On 132 real code-switched clips, Hindi-mode STT kept
+# 71% of English words in Roman vs 80% for multi; boosting the pitch vocabulary protects the words the scorecard needs.
+PITCH_WORDS = ["IndiaMART", "BuyLeads", "BuyLead", "subscription", "plan", "monthly", "verified", "badge", "listing",
+               "catalogue", "GST", "meeting", "visit", "video call", "enquiry", "enquiries", "filter", "minimum quantity",
+               "TrustSEAL", "app", "WhatsApp", "discount", "manager", "free listing", "leads"]
+
+
 def spec_words(product: str | None) -> list[str]:
     """Option words for one product's specs: 'diameter (inch/mm)' -> diameter, inch, mm."""
     item = next((c for c in CATALOG if product and c["name"].lower() == product.lower()), None)

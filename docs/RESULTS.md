@@ -166,3 +166,28 @@ Before (commit f953520) vs after (8b3ebbf): same seed 101, same Groq simulated b
 
 Directionally better on every entity metric, mainly from the grounding check and context-aware hints. It needs a
 full 30-scenario rerun when Groq quota allows.
+
+## 12. Real human Hinglish speech: Deepgram Hindi vs auto-language mode (2026-10-16)
+132 real code-switched clips, 22 speakers, from one shard of agarwalayushi/hinglish (CC BY 4.0; NPTEL tutorials, long
+English-heavy sentences). [training/asr/eval_real_hinglish.py](../training/asr/eval_real_hinglish.py)
+
+| | multi | hi (live) |
+|---|---|---|
+| CER | **22.8%** | 23.7% |
+| English words kept in Roman | **80%** | 71% (partly transliterated: "नेस्टेड") |
+| Empty transcripts | 1 | **0** |
+
+On long English-heavy speech, multi is marginally better. On what decides calls, hi wins clearly: lone short answers
+6/6 vs 0/3, quantities 85% vs 76%, no spurious "₹". Kept hi; practice calls now boost the trainee's pitch vocabulary
+(BuyLeads, subscription, verified, GST, meeting…) as keyterms.
+
+## 13. Turn detector + colloquial Hinglish customer turns (2026-10-16)
+Added 2,694 customer turns from ankitdhiman/colloquial-hinglish-conversations (fillers, restarts, code-switching;
+licence not stated, prototype use only). On the new, harder held-out set (4,032 examples):
+
+| | old detector | retrained |
+|---|---|---|
+| accuracy | 87.8% | **91.4%** |
+| says "finished" mid-sentence | 13.7% | **8.9%** |
+
+"हां" after a question: p(done) 0.81 → 0.90, so it now takes the 200 ms fast path.

@@ -1,0 +1,34 @@
+{
+ "source": "ankitdhiman/colloquial-hinglish-conversations (licence not stated; prototype use)",
+ "examples": {
+  "busy_dismissive": [
+   "अरे, वो Sharma ji ने मेरा number दिया होगा आपको। मुझे नहीं चाहिए, उनको ही चिपकाओ ये plan.",
+   "एक second रुको, दूसरी call आ रही है। दस minute बाद करना।",
+   "Hold on, someone is at the door.",
+   "Call back tomorrow. I am driving."
+  ],
+  "price": [
+   "Your competitor is offering a slightly better rate. Can you match it?",
+   "Okay, final price batao with GST. Kitna padega total?",
+   "Okay, but what are the hidden charges? सब लोग पहले बताते नहीं हैं।"
+  ],
+  "distrust": [
+   "Pichle hafte hi toh baat hui thi tumhare colleague se.",
+   "How secure is your app? I read about scams happening every day.",
+   "Agent ne bola tha free hai, ab bill mein charge kyu aaya?"
+  ],
+  "confused": [
+   "Bhai, aapke paas time hai? Mujhe aaram se samjhaao. Main thoda confused hoon.",
+   "Aapka naam kya bataya aapne? Zara dobara batana.",
+   "Hello? Sorry, who is this?",
+   "Bhaiya, aap itna fast bol rahe ho, thoda dheere-dheere samjhao na."
+  ],
+  "curious": [
+   "आपके call center के working hours क्या हैं?",
+   "अच्छा एक बात बताओ, अगर मैं payment late कर दूँ एक दो दिन, तो क्या होगा?",
+   "Can you just email me the brochure? I will check and revert.",
+   "Docs collect karne ke liye ladka kab aayega?"
+  ]
+ },
+ "filter": "LLM b2b_ok flag + banking-word blacklist"
+}

@@ -23,7 +23,7 @@ from typing import Awaitable, Callable
 
 from app.agent import state as call_state
 from app.agent.entities import extract_quantities
-from app.agent.knowledge import keyterms, match_city
+from app.agent.knowledge import PITCH_WORDS, keyterms, match_city
 from app.analysis.compliance import redact_record
 from app.agent.playbooks import Playbook, call_ending_tags, normalize_tags, use_script
 from app.config import settings
@@ -144,7 +144,8 @@ class CallSession:
         ctx = pb.context
         self.stt = stt_factory(self._on_transcript, keyterms=keyterms(
             [v for v in (ctx.get("city"), ctx.get("buyer_name", "").replace(" ji", ""), ctx.get("seller_name", "").replace(" ji", ""),
-                         ctx.get("name")) if v], product=ctx.get("product") or ctx.get("searched")))
+                         ctx.get("name")) if v] + (PITCH_WORDS if pb.id == "trainer" else []),
+            product=ctx.get("product") or ctx.get("searched")))
         self.vad = SileroVAD()
         self.rec = Recorder()
 

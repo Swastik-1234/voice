@@ -244,6 +244,22 @@ TRAINER_PERSONAS = [
 ]
 
 
+# Real colloquial Hinglish caller lines per reaction type (scripts/build_phrase_bank.py, from a public BFSI call
+# dataset, banking words filtered out). Given to the persona as STYLE: how real people push back, not a script.
+_PHRASES_PATH = __import__("pathlib").Path(__file__).with_name("phrase_bank.json")
+_PHRASES = json.loads(_PHRASES_PATH.read_text())["examples"] if _PHRASES_PATH.exists() else {}
+PERSONA_STYLE = {"ramesh_busy": "busy_dismissive", "gurpreet_price": "price", "sunil_angry": "distrust",
+                 "meena_confused": "confused", "neha_curious": "curious"}
+
+
+def _style_examples(persona_id: str) -> str:
+    lines = _PHRASES.get(PERSONA_STYLE.get(persona_id, ""), [])
+    if not lines:
+        return ""
+    return ("HOW REAL CALLERS LIKE YOU SOUND (style only: rhythm, fillers, code-switching. Never copy these word for "
+            "word; they come from other industries):\n" + "\n".join(f"- {x}" for x in lines))
+
+
 def _persona_voice_rules(script: str) -> str:
     s, n = SCRIPTS.get(script, SCRIPTS["roman"])
     return f"""HOW YOU SPEAK (a real phone call, you are the one being called):
@@ -292,6 +308,8 @@ HOW THE CALL ENDS:
 - If interested but not convinced, agree only to a callback or "WhatsApp pe details bhejo" and end with [[FOLLOW_UP]].
 - A tag ENDS the call: use one only in your final goodbye line, never in a reply that asks the trainee something.
 - You end the call if: {h['ends_if']} Say a short, natural goodbye and end with [[END_CALL]].
+
+{_style_examples(p.get("id", ""))}
 
 {_persona_voice_rules(pb.script)}"""
 

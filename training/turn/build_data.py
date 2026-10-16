@@ -86,6 +86,15 @@ for _ in range(1500):
 for i in range(0, len(short), 5):
     groups.append((f"short-{i}", short[i:i + 5]))
 
+# Colloquial Hinglish customer turns (ankitdhiman/colloquial-hinglish-conversations, BFSI calls; licence not stated, so
+# prototype use only): real-style fillers, restarts and code-switching that simulated buyers rarely produce.
+EXT = Path("data/external/colloquial_hinglish.jsonl")
+GENERIC_Q = ["जी, बताइए?", "कोई सवाल है आपका?", "क्या आप अभी बात कर सकते हैं?", "आपको किस चीज़ की ज़रूरत है?", ""]
+if EXT.exists():
+    for i, l in enumerate(open(EXT)):
+        m = json.loads(l)
+        groups.append((f"ext-{i}", [(random.choice(GENERIC_Q), m[0]["content"])]))
+
 complete_set = {PUNCT.sub("", norm(t)).lower() for _, ps in groups for _, t in ps}
 random.shuffle(groups)
 split = int(len(groups) * 0.85)
