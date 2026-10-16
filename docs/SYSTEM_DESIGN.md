@@ -295,7 +295,7 @@ UI brief, the seller-pitch agent, the evaluator and simulated trainees.
 
 ```
 save record (transcript, words, segments, metrics, events, slots, providers, source) + stereo WAV
-   → PII redaction (phones, emails, GSTIN-like ids) before storage
+   → PII redaction (phone, email, GSTIN, PAN, Aadhaar patterns) before storage; calling window 09:30–20:30
    → scorecard (app/analysis/scorecard.py)
         speech metrics from the timeline (exact): talk share, WPM, longest monologue, questions (incl. Hindi
         question words), interruptions, response gaps, latency p50/p95
