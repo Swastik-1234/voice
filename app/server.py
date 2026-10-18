@@ -158,7 +158,15 @@ async def post_call(rec: dict, send_json):
 async def ws_call(ws: WebSocket):
     await ws.accept()
     start = json.loads(await ws.receive_text())
-    pb = make_playbook(start.get("mode", "buyer_qualification"), start.get("scenario"))
+    mode, scenario = start.get("mode", "buyer_qualification"), start.get("scenario")
+    if mode == "trainer" and start.get("vary"):
+        # same person and psychology, new business/numbers/hidden worry, so trainees can't memorise the call
+        import random
+        from app.agent.persona_gen import random_persona
+        from app.agent.playbooks import TRAINER_PERSONAS
+        base = next((p for p in TRAINER_PERSONAS if p["id"] == scenario), TRAINER_PERSONAS[0])
+        scenario = random_persona(random.Random(), base.get("archetype"), base=base)
+    pb = make_playbook(mode, scenario)
     send_lock = asyncio.Lock()
 
     async def send_json(d: dict):

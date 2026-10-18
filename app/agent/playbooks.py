@@ -174,7 +174,7 @@ TRAINER_PERSONAS = [
     # Behaviours follow the brief: "curious, dismissive, angry, defensive, price-sensitive or confused".
     # voice = "<bulbul speaker>:<fallback voice id>" so every persona sounds like a different person.
     {
-        "id": "ramesh_busy", "name": "Ramesh Patel", "label": "Busy and dismissive", "difficulty": "hard",
+        "id": "ramesh_busy", "archetype": "busy", "name": "Ramesh Patel", "label": "Busy and dismissive", "difficulty": "hard",
         "voice": f"ratan:{OLDER_MALE_VOICE}",
         "public": "Owner, Shree Textiles, Surat. Sells cotton grey fabric to traders. On a free IndiaMART listing for 3 years.",
         "personality": "Always busy at the shop, has been called by many vendors. Answers in 2-5 words, says 'haan bolo, jaldi' "
@@ -189,7 +189,7 @@ TRAINER_PERSONAS = [
         },
     },
     {
-        "id": "gurpreet_price", "name": "Gurpreet Singh", "label": "Price-sensitive haggler", "difficulty": "medium",
+        "id": "gurpreet_price", "archetype": "price", "name": "Gurpreet Singh", "label": "Price-sensitive haggler", "difficulty": "medium",
         "voice": f"kabir:{MALE_VOICE}",
         "public": "Punjab Machine Tools, Ludhiana. Sells industrial sewing machines. Free listing, gets some enquiries.",
         "personality": "Friendly and talkative Punjabi Hinglish, but steers EVERY topic to price: 'kitne ka hai?', 'discount kitna doge?', "
@@ -204,7 +204,7 @@ TRAINER_PERSONAS = [
         },
     },
     {
-        "id": "sunil_angry", "name": "Sunil Agarwal", "label": "Angry, burned before", "difficulty": "hard",
+        "id": "sunil_angry", "archetype": "angry", "name": "Sunil Agarwal", "label": "Angry, burned before", "difficulty": "hard",
         "voice": f"amit:{OLDER_MALE_VOICE}",
         "public": "Agarwal Fasteners, Rajkot. Makes nuts and bolts. Had a paid IndiaMART plan two years ago, did not renew.",
         "personality": "Irritated from the first second: 'phir se IndiaMART? kitni baar call karoge?'. Raises his voice, interrupts, "
@@ -219,7 +219,7 @@ TRAINER_PERSONAS = [
         },
     },
     {
-        "id": "meena_confused", "name": "Meena Joshi", "label": "Confused first-timer", "difficulty": "medium",
+        "id": "meena_confused", "archetype": "confused", "name": "Meena Joshi", "label": "Confused first-timer", "difficulty": "medium",
         "voice": f"pooja:{AGENT_VOICE}",
         "public": "Joshi Handicrafts, Jaipur. Sells block-printed bedsheets. Listed for free 2 months ago by her nephew.",
         "personality": "Polite but confused by jargon. Asks 'BuyLead matlab?', 'ye online wala hai na?', 'commission katega kya?'. "
@@ -234,7 +234,7 @@ TRAINER_PERSONAS = [
         },
     },
     {
-        "id": "neha_curious", "name": "Neha Sharma", "label": "Curious and open", "difficulty": "easy",
+        "id": "neha_curious", "archetype": "curious", "name": "Neha Sharma", "label": "Curious and open", "difficulty": "easy",
         "voice": f"kavya:{AGENT_VOICE}",
         "public": "Sharma Packaging, Pune. Corrugated boxes. Grew 30% last year; looking for new channels.",
         "personality": "Friendly, organised, English-heavy Hinglish. Asks many specific questions: how many leads, how fast, "
@@ -258,8 +258,12 @@ PERSONA_STYLE = {"ramesh_busy": "busy_dismissive", "gurpreet_price": "price", "s
                  "meena_confused": "confused", "neha_curious": "curious"}
 
 
-def _style_examples(persona_id: str) -> str:
-    lines = _PHRASES.get(PERSONA_STYLE.get(persona_id, ""), [])
+ARCHETYPE_STYLE = {"busy": "busy_dismissive", "price": "price", "angry": "distrust", "confused": "confused",
+                   "curious": "curious"}
+
+
+def _style_examples(persona_id: str, archetype: str | None = None) -> str:
+    lines = _PHRASES.get(PERSONA_STYLE.get(persona_id) or ARCHETYPE_STYLE.get(archetype or "", ""), [])
     if not lines:
         return ""
     return ("HOW REAL CALLERS LIKE YOU SOUND (style only: rhythm, fillers, code-switching. Never copy these word for "
@@ -315,7 +319,7 @@ HOW THE CALL ENDS:
 - A tag ENDS the call: use one only in your final goodbye line, never in a reply that asks the trainee something.
 - You end the call if: {h['ends_if']} Say a short, natural goodbye and end with [[END_CALL]].
 
-{_style_examples(p.get("id", ""))}
+{_style_examples(p.get("id", ""), p.get("archetype"))}
 
 {_persona_voice_rules(pb.script)}"""
 
@@ -344,7 +348,8 @@ def make_playbook(mode: str, scenario: str | dict | None = None) -> Playbook:
                         f"Namaste {ctx['seller_name']}, main Asha, IndiaMART se. Aapne humare paid plans mein interest dikhaya tha, kya abhi do minute baat ho sakti hai?",
                         ctx)
     if mode == "trainer":
-        ctx = next((p for p in TRAINER_PERSONAS if p["id"] == scenario), None) or TRAINER_PERSONAS[0]
+        ctx = scenario if isinstance(scenario, dict) else (
+            next((p for p in TRAINER_PERSONAS if p["id"] == scenario), None) or TRAINER_PERSONAS[0])
         return Playbook(mode, f"Practice: {ctx['name']} ({ctx['label'].lower()})", "customer", ctx["voice"],
                         json.loads(json.dumps(TRAINER_SLOTS)), ctx.get("opening_roman", "Haan, hello? Kaun bol raha hai?"), ctx)
     raise ValueError(mode)

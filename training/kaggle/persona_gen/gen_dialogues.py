@@ -1,0 +1,85 @@
+"""Kaggle (2x T4) job: generate practice-call dialogues with an open teacher model playing BOTH sides.
+
+Input : specs.jsonl (prepared locally by training/persona/prep_gen.py with the app's own prompts and hint format)
+Teacher: Qwen3-14B-AWQ on vLLM (thinking disabled). Persona turns use the exact student format the on-device model
+         will be served with (system prompt + private hint folded into each trainee turn).
+Output: dialogues.jsonl  {id, archetype, level, turns:[{role, content}], outcome, persona_raw:[...]}
+Filtering (rules, outcome consistency) and SFT/DPO building happen locally, so they can change without regenerating.
+"""
+import glob, json, os, re, subprocess, sys, time
+
+QUICK = os.environ.get("QUICK", "0") == "1"
+subprocess.run([sys.executable, "-m", "pip", "install", "-q", "vllm==0.8.5"], check=True)
+os.environ["VLLM_USE_V1"] = "0"                 # T4 (sm75) is not supported by the V1 engine
+import torch  # noqa: E402
+from vllm import LLM, SamplingParams  # noqa: E402
+
+t0 = time.time()
+spec_path = glob.glob("/kaggle/input/**/specs.jsonl", recursive=True)[0]
+specs = [json.loads(l) for l in open(spec_path)][: 16 if QUICK else None]
+print("specs:", len(specs), "| gpus:", torch.cuda.device_count(), flush=True)
+llm = LLM("Qwen/Qwen3-14B-AWQ", quantization="awq", dtype="half", tensor_parallel_size=torch.cuda.device_count(),
+          max_model_len=6144, gpu_memory_utilization=0.92, enable_prefix_caching=True, seed=0)
+PERSONA = SamplingParams(temperature=0.7, top_p=0.9, max_tokens=140)
+TRAINEE = SamplingParams(temperature=0.8, top_p=0.95, max_tokens=140)
+TAG = re.compile(r"\[\[([A-Z_]+)\]\]")
+THINK = re.compile(r"<think>.*?</think>", re.S)
+HINT_PREFIX_TURN = "\n\n[CALLER]: "
+
+
+def clean(s):
+    return THINK.sub("", s).strip()
+
+
+def chat(convs, sp):
+    outs = llm.chat(convs, sp, chat_template_kwargs={"enable_thinking": False}, use_tqdm=False)
+    return [clean(o.outputs[0].text) for o in outs]
+
+
+dialogs = [{"spec": s, "turns": [{"role": "assistant", "content": s["opening"]}], "persona_raw": [], "done": False,
+            "outcome": "ongoing"} for s in specs]
+MAX_TRAINEE_TURNS = 10
+for step in range(MAX_TRAINEE_TURNS):
+    active = [d for d in dialogs if not d["done"]]
+    if not active:
+        break
+    # trainee speaks (sees the supplier as "user")
+    convs = [[{"role": "system", "content": d["spec"]["trainee_system"]}] +
+             [{"role": "user" if t["role"] == "assistant" else "assistant", "content": t["content"]} for t in d["turns"]]
+             for d in active]
+    for d, said in zip(active, chat(convs, TRAINEE)):
+        if not said or "[[BYE]]" in said:
+            d["done"] = True
+            continue
+        d["turns"].append({"role": "user", "content": said})
+    active = [d for d in active if not d["done"]]
+    # persona replies, in the on-device student format: hint folded into the trainee's latest turn
+    convs = []
+    for d in active:
+        msgs = [{"role": "system", "content": d["spec"]["system"]}]
+        for k, t in enumerate(d["turns"]):
+            if t["role"] == "user" and k == len(d["turns"]) - 1:
+                msgs.append({"role": "user", "content": d["spec"]["hint"] + HINT_PREFIX_TURN + t["content"]})
+            elif t["role"] == "user":
+                msgs.append({"role": "user", "content": "[CALLER]: " + t["content"]})
+            else:
+                msgs.append(dict(t))
+        convs.append(msgs)
+    for d, reply in zip(active, chat(convs, PERSONA)):
+        d["persona_raw"].append(reply)
+        tags = TAG.findall(reply)
+        spoken = TAG.sub("", reply).strip()
+        d["turns"].append({"role": "assistant", "content": spoken or reply})
+        if tags and (tags[0] == "MEETING_BOOKED" or not spoken.endswith("?")):
+            d["done"] = True
+            d["outcome"] = {"MEETING_BOOKED": "meeting_booked", "FOLLOW_UP": "follow_up"}.get(tags[0], "hung_up")
+    print(f"step {step}: {len([d for d in dialogs if not d['done']])} active  {time.time() - t0:.0f}s", flush=True)
+
+with open("/kaggle/working/dialogues.jsonl", "w") as f:
+    for d in dialogs:
+        s = d["spec"]
+        f.write(json.dumps({"id": s["id"], "archetype": s["archetype"], "level": s["level"], "turns": d["turns"],
+                            "outcome": d["outcome"], "persona_raw": d["persona_raw"]}, ensure_ascii=False) + "\n")
+from collections import Counter  # noqa: E402
+print("outcomes by level:", {lv: Counter(d["outcome"] for d in dialogs if d["spec"]["level"] == lv) for lv in ("expert", "strong", "weak")})
+print(f"done in {(time.time() - t0) / 60:.1f} min")

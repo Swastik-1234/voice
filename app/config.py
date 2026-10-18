@@ -79,6 +79,7 @@ class Settings:
     endpoint_silence_confident_ms: int = 200     # the trained turn detector is sure the caller has finished
     endpoint_silence_pitch_ms: int = 500         # practice calls: the human pitches in sentences with short pauses
     turn_model: bool = os.getenv("TURN_MODEL", "1") == "1"
+    speculate: bool = os.getenv("SPECULATE", "0") == "1"   # speculative reply drafts (measured: no gain, see session)
     bargein_min_speech_ms: int = 350      # user must talk this long to interrupt the agent
 
     calls_dir: Path = field(default_factory=lambda: ROOT / "data" / "calls")

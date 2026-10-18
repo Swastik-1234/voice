@@ -50,6 +50,23 @@ MAX_REPLY_CHARS, MAX_REPLY_SENTENCES = 110, 3
 FASTER = re.compile(r"(speed|स्पीड)(\s+\S+){0,2}\s*(बढ़ा|badha|increase)|(धीरे|dheere|slow)\s*(बोल|bol)\s*(रहे|rahe|रही|rahi)|"
                     r"(तेज़|तेज|tez|fast)\s*(बोल|bol)|और\s*तेज़?|aur\s*tez|जल्दी\s*(बोलि|बोलो)", re.I)
 SLOWER = re.compile(r"(धीरे|dheere|slow)\s*(बोलिए|बोलो|boliye|bolo|please)|(बहुत|bahut)\s*(तेज़|तेज|fast|tez)\s*(बोल|bol)", re.I)
+# Abuse: one calm warning, then a polite end (the enterprise pattern; never argue, never mirror the language)
+ABUSE = re.compile(r"(?<![\u0900-\u097F\w])(chutiya|chutiye|madarchod|bhenchod|bhosdi\w*|harami|kamina|kutt[ae]|"
+                   r"चूतिया|मादरचोद|भेनचोद|भोसड़ी\w*|हरामी|कमीने?|कुत्त[ेा]|"
+                   r"idiot|stupid|shut up|bloody|f+u+c+k\w*)(?![\u0900-\u097F\w])", re.I)
+_SPEC_END = object()
+
+
+def _hint_key(h: str) -> str:
+    """Hints minus the CALL STATE line: the background tracker may refresh slots between draft and commit, which
+    is not a reason to throw a correct draft away (first test: 3 drafts, 0 reused)."""
+    return "\n".join(x for x in h.splitlines() if not x.startswith("CALL STATE"))
+
+
+def _norm_text(s: str) -> str:
+    return re.sub(r"[^\w\u0900-\u097F]+", " ", s.lower()).strip()
+
+
 HANGUP = re.compile(r"(call|कॉल|फ़?ोन|phone)\s*(cut|कट|रख|disconnect)|रख\s*(दीजिए|दो|दीजिये|देता|दीजिएगा)|फ़?ोन\s*रखिए|(?<!ध्यान )(?<!ध्यान में )(?<![\u0900-\u097F])रखिए(?![\u0900-\u097F])|"
                     r"\bbye\b|(?<![\u0900-\u097F])बाय(?![\u0900-\u097F])|disconnect|(?<!ध्यान )(?<!ध्यान में )(?<![\u0900-\u097F])रखो(?![\u0900-\u097F])", re.I)
 SELLER_ALLOWED_RUPEES = {2999.0, 100.0, 3539.0}         # plan price, ~per BuyLead, price incl. GST
@@ -119,6 +136,7 @@ class TurnMetrics:
     interrupted: bool = False
     ack_ms: float = 0               # caller stops -> instant acknowledgement starts (0 = none played)
     overlap: bool = False           # caller spoke during the agent's turn; excluded from latency stats
+    speculative: bool = False       # the reply was already being generated before the turn was committed
 
 
 @dataclass
@@ -199,6 +217,10 @@ class CallSession:
         # then either confirm with STT words (stop for good) or resume (cough, "hmm", background)
         self.paused_at: float | None = None
         self.false_pauses = 0                     # per reply; after 2 we stop soft-pausing (speakerphone echo)
+        self.abuse_strikes = 0
+        # speculative reply: start the LLM on stable words while the silence window is still running
+        self.spec: dict | None = None
+        self.spec_started = self.spec_hits = 0
         self.tts_stream = None
         self.play_start: float | None = None      # call-time (s) when current reply audio began
         self.play_end: float = 0.0                # call-time (s) when queued audio finishes playing
@@ -233,6 +255,7 @@ class CallSession:
         await self.stt.start()
         self.history.append({"role": "system", "content": self.pb.system_prompt()})
         await self.send_json({"type": "ready", "call_id": self.id, "mode": self.pb.id, "title": self.pb.title,
+                              "about": self.pb.context.get("public"),
                               "ai_role": self.pb.ai_role, "slots": self.pb.slots})
         self._turn_loop = asyncio.create_task(self._turn_loop_fn())
         asyncio.create_task(self._prepare_fillers())
@@ -252,6 +275,8 @@ class CallSession:
         await self._event("call_ended", reason=reason)
         if self.reply_task and not self.reply_task.done():
             self.reply_task.cancel()
+        if self.spec:
+            self.spec["task"].cancel()
         if self._turn_loop:
             self._turn_loop.cancel()
         await self.stt.close()
@@ -480,6 +505,7 @@ class CallSession:
         stable_ms = (self.now() - self.last_text_change) * 1000
         # Path 1: the VAD hears silence. Path 2: VAD keeps firing (fan, TV, people nearby) but no new
         # words have been recognised for a while -> the caller has finished.
+        await self._maybe_speculate(text, silence_ms, budget)
         if silence_ms < budget and stable_ms < budget + 900:
             return
         silence_ms = max(silence_ms, stable_ms - 900)
@@ -586,28 +612,38 @@ class CallSession:
         m = TurnMetrics(turn=len(self.metrics) + 1, endpoint_ms=round(endpoint_ms), overlap=self.turn_held)
         self.turn_held = False
         self.metrics.append(m)
-        hints = call_state.hints_for_turn(self.pb, text, conf, self.low_conf_streak)
+        snapshot = json.dumps(self.pb.slots, sort_keys=True, ensure_ascii=False)
+        prev_user = [x["content"] for x in self.history[:-1] if x["role"] == "user"]
+        hints = self._turn_hints(text, conf, self.low_conf_streak, self.slot_snapshots + [snapshot], prev_user)
+        self.slot_snapshots.append(snapshot)
+        spec, self.spec = self.spec, None
+        if spec and not (spec["key"] == _norm_text(text) and _hint_key(spec["hints"]) == _hint_key(hints)):
+            spec["task"].cancel()                    # the caller kept talking / the words changed: discard the draft
+            spec = None
         speed = getattr(self.tts, "set_pace", None)
         if speed and (FASTER.search(text) or SLOWER.search(text)):
             new = speed(+0.15 if FASTER.search(text) and not SLOWER.search(text) else -0.15)
             await self._event("speech_rate", detail=f"pace {new:.2f}")
             hints += "\nThe caller asked you to change your speaking speed; it has been changed. Just say 'जी' and continue."
-        prev_user = [m["content"] for m in self.history[:-1] if m["role"] == "user"]
-        if any(len(text) > 25 and fuzz.token_set_ratio(text, p) >= 55 for p in prev_user[-4:]):
-            # the caller is asking the same thing again: our last answer missed it (live call: asked 4x)
-            hints += ("\nREPEATED QUESTION: the caller already asked this and your answer did not address it. Answer "
-                      "EXACTLY what they are asking now, in different words, in one or two sentences.")
-        self.slot_snapshots.append(json.dumps(self.pb.slots, sort_keys=True, ensure_ascii=False))
-        if self.pb.ai_role == "agent" and len(self.slot_snapshots) >= 4 and len(set(self.slot_snapshots[-4:])) == 1:
-            # three caller turns in a row added nothing: stop re-asking, move to another channel
-            hints += ("\nSTUCK: the last 3 exchanges added no new information (likely a bad line or unclear audio). "
-                      "Do NOT repeat the same question. Offer to continue on WhatsApp ([[WHATSAPP]]) or a human colleague.")
+            if spec:
+                spec["task"].cancel()
+                spec = None
         self._spawn_state_update()
         await self._set_state("thinking")
-        if self.pb.ai_role == "agent" and HANGUP.search(text):
+        if spec and (ABUSE.search(text) or HANGUP.search(text)) and self.pb.ai_role == "agent":
+            spec["task"].cancel()
+            spec = None
+        if self.pb.ai_role == "agent" and ABUSE.search(text):
+            self.abuse_strikes += 1
+            await self._event("abuse", detail=str(self.abuse_strikes))
+            self.reply_task = asyncio.create_task(self._abuse_reply())
+        elif self.pb.ai_role == "agent" and HANGUP.search(text):
             self.reply_task = asyncio.create_task(self._goodbye())
         else:
-            self.reply_task = asyncio.create_task(self._reply(hints, m, t_last_voice=self.last_voice))
+            if spec:
+                self.spec_hits += 1
+                m.speculative = True
+            self.reply_task = asyncio.create_task(self._reply(hints, m, t_last_voice=self.last_voice, spec=spec))
         m.ack_ms, self._pending_ack_ms = getattr(self, "_pending_ack_ms", 0), 0
 
     def _guard(self, phrase: str) -> str | None:
@@ -641,6 +677,61 @@ class CallSession:
                 return "सॉरी, डिलीवरी किस शहर में चाहिए?"
         return None
 
+    def _turn_hints(self, text: str, conf: float, streak: int, snapshots: list[str], prev_user: list[str]) -> str:
+        """Pure: the private hints for a caller turn (shared by the commit and the speculative draft, so a draft is
+        reused only if the model would have seen exactly the same input)."""
+        hints = call_state.hints_for_turn(self.pb, text, conf, streak)
+        if any(len(text) > 25 and fuzz.token_set_ratio(text, p) >= 55 for p in prev_user[-4:]):
+            # the caller is asking the same thing again: our last answer missed it (live call: asked 4x)
+            hints += ("\nREPEATED QUESTION: the caller already asked this and your answer did not address it. Answer "
+                      "EXACTLY what they are asking now, in different words, in one or two sentences.")
+        if self.pb.ai_role == "agent" and len(snapshots) >= 4 and len(set(snapshots[-4:])) == 1:
+            # three caller turns in a row added nothing: stop re-asking, move to another channel
+            hints += ("\nSTUCK: the last 3 exchanges added no new information (likely a bad line or unclear audio). "
+                      "Do NOT repeat the same question. Offer to continue on WhatsApp ([[WHATSAPP]]) or a human colleague.")
+        return hints
+
+    def _student(self) -> bool:
+        return getattr(self.llm, "members", [None])[0] is not None and self.llm.members[0].provider in ("ollama", "vllm", "mlx")
+
+    async def _maybe_speculate(self, text: str, silence_ms: float, budget: int):
+        """Draft the reply on stable words ~150 ms into the pause. If the caller really is done (most of the time),
+        the commit reuses the draft and skips LLM first-token time (and part of the first sentence); if they keep
+        talking or the words change, the draft is cancelled. Off for on-device models (compute) and for turns with
+        side effects (speed change, hang-up, abuse)."""
+        # Measured (2 sim calls): 8 drafts, 0 reused. Drafts start in mid-sentence pauses and the caller continues;
+        # at the true end the last words arrive 0.3-0.4 s after speech, when the silence window has already elapsed.
+        # Turn-end latency is bound by STT delivery, not the LLM, so this is off by default (SPECULATE=1 to try).
+        if not settings.speculate or self._student() or budget < 350 or silence_ms < 150 or self.in_speech:
+            return
+        if FASTER.search(text) or SLOWER.search(text) or HANGUP.search(text) or ABUSE.search(text):
+            return
+        key = _norm_text(text)
+        if self.spec and self.spec["key"] == key:
+            return
+        if self.spec:
+            self.spec["task"].cancel()
+        confs = self.final_confs + ([0.8] if self.interim else [])
+        conf = sum(confs) / len(confs) if confs else 1.0
+        streak = self.low_conf_streak + 1 if conf < call_state.LOW_ASR_CONF else 0
+        snapshots = self.slot_snapshots + [json.dumps(self.pb.slots, sort_keys=True, ensure_ascii=False)]
+        prev_user = [x["content"] for x in self.history if x["role"] == "user"]
+        hints = self._turn_hints(text, conf, streak, snapshots, prev_user)
+        msgs = call_state.build_messages(self.history + [{"role": "user", "content": text}], hints)
+        q: asyncio.Queue = asyncio.Queue()
+
+        async def run():
+            try:
+                async for tok in self.llm.stream(msgs):
+                    q.put_nowait(tok)
+                q.put_nowait(_SPEC_END)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                q.put_nowait(e)
+        self.spec = {"key": key, "hints": hints, "q": q, "task": asyncio.create_task(run())}
+        self.spec_started += 1
+
     def _spawn_state_update(self):
         if self._state_tasks or self.state_llm is None:     # one in flight is enough / disabled on-device
             return
@@ -656,12 +747,24 @@ class CallSession:
         t.add_done_callback(self._state_tasks.discard)
 
     # ------------------------------------------------------------------ reply generation
-    async def _reply(self, hints: str, m: TurnMetrics, t_last_voice: float):
+    async def _reply(self, hints: str, m: TurnMetrics, t_last_voice: float, spec: dict | None = None):
         t_commit = time.monotonic()
         # hints go BEFORE the caller's latest words, so the model's last input is always the caller
         # local / fine-tuned students are served in the format they were trained on
-        student = getattr(self.llm, "members", [None])[0] is not None and self.llm.members[0].provider in ("ollama", "vllm", "mlx")
-        msgs = call_state.build_messages(self.history, hints, student=student)
+        msgs = call_state.build_messages(self.history, hints, student=self._student())
+
+        async def tokens():
+            if spec is None:
+                async for x in self.llm.stream(msgs):
+                    yield x
+                return
+            while True:                              # the speculative draft, already partly generated
+                x = await spec["q"].get()
+                if x is _SPEC_END:
+                    return
+                if isinstance(x, Exception):
+                    raise x
+                yield x
         self.tts_stream = await self.tts.new_stream(self.pb.voice_id, "hi")
         audio_task = asyncio.create_task(self._pump_audio(self.tts_stream, m, t_last_voice))
         full, buf, first_tok, first_push = "", "", None, None
@@ -669,7 +772,7 @@ class CallSession:
         sentences, total_chars, capped = 0, 0, False
         ack_stripped = False
         try:
-            async for tok in self.llm.stream(msgs):
+            async for tok in tokens():
                 if guarded or capped:
                     break
                 if first_tok is None:
@@ -732,6 +835,8 @@ class CallSession:
                     await self.tts_stream.push_text(phrase)
                     if capped:
                         break
+            if spec:
+                spec["task"].cancel()               # capped/guarded: stop generating the rest of the draft
             buf = MARKDOWN.sub("", TAG_RE.sub("", buf)).strip()
             if NARRATION.match(buf):
                 buf = ""
@@ -758,6 +863,8 @@ class CallSession:
             await audio_task
         except asyncio.CancelledError:
             audio_task.cancel()
+            if spec:
+                spec["task"].cancel()
             raise
         except Exception as e:
             log.exception("reply failed")
@@ -809,6 +916,13 @@ class CallSession:
         self.rec.add_agent(start, pcm, settings.tts_sample_rate)
         self.play_end = self.agent_segments[-1][1]
         await self.send_audio_out(pcm)
+
+    async def _abuse_reply(self):
+        if self.abuse_strikes == 1:
+            await self._speak("देखिए, मैं आपकी मदद करना चाहती हूँ, पर ऐसी भाषा में बात नहीं हो पाएगी। क्या हम काम की बात करें?", None)
+        else:
+            await self._speak("माफ़ कीजिए, मैं ये कॉल यहीं खत्म कर रही हूँ। आपका दिन शुभ हो, नमस्ते।", None)
+            self.pending_tags = ["END_CALL"]
 
     async def _goodbye(self):
         await self._event("caller_ended")
@@ -922,6 +1036,7 @@ class CallSession:
             "metrics": [m.__dict__ for m in self.metrics], "events": self.events,
             "user_segments": self.user_segments, "agent_segments": self.agent_segments,
             "near_field": {"user_level_rms": round(self.user_level or 0), "dropped_background_words": self.dropped_bg_words},
+            "speculation": {"started": self.spec_started, "used": self.spec_hits},
             "providers": {"stt": settings.stt_provider, "llm": getattr(self.llm, "name", "?"),
                           "tts": settings.tts_provider},
         }

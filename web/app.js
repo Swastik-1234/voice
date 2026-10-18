@@ -114,7 +114,7 @@ async function startCall() {
   playCtx = new AudioContext();
   ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
   ws.binaryType = "arraybuffer";
-  ws.onopen = async () => { ws.send(JSON.stringify({ type: "start", mode, scenario })); await startMic(); };
+  ws.onopen = async () => { ws.send(JSON.stringify({ type: "start", mode, scenario, vary: varyDetails() })); await startMic(); };
   ws.onmessage = (e) => typeof e.data === "string" ? onEvent(JSON.parse(e.data)) : playPcm(e.data);
   ws.onclose = () => stopLocal();
   $("callLabel").textContent = "End call"; $("callBtn").classList.add("danger");
@@ -135,7 +135,8 @@ function setState(s, label) { $("stage").className = "stage " + s; $("status").c
 // ================================================================= server events
 function onEvent(m) {
   switch (m.type) {
-    case "ready": $("title").textContent = m.title; $("avatar").textContent = (m.title.match(/[A-Z]/g) || ["A"])[0]; renderLead(m.slots); break;
+    case "ready": if (m.about) { const ab = document.getElementById("aboutLine"); if (ab) ab.textContent = m.about; }
+      $("title").textContent = m.title; $("avatar").textContent = (m.title.match(/[A-Z]/g) || ["A"])[0]; renderLead(m.slots); break;
     case "state": setState(m.state); break;
     case "user_partial": $("partial").textContent = m.text; break;
     case "user_final": $("partial").textContent = ""; addMsg("user", m.text, `${mode === "trainer" ? "you (rep)" : "caller"} · asr ${m.confidence}`); break;
@@ -181,7 +182,8 @@ function renderBrief() {
   $("briefCard").classList.toggle("hidden", mode !== "trainer" || !plan);
   if (mode !== "trainer" || !plan) return;
   const p = (modes.trainer || []).find(x => x.id === scenario) || {};
-  $("brief").innerHTML = `<p style="margin:0 0 8px;font-size:14px"><b>You are</b> an IndiaMART sales executive. <b>${esc(p.name || "The supplier")}</b> already sells on IndiaMART with a <b>free listing</b>: ${esc(p.about || "")}</p>
+  $("brief").innerHTML = `<p style="margin:0 0 8px;font-size:14px"><b>You are</b> an IndiaMART sales executive. <b>${esc(p.name || "The supplier")}</b> already sells on IndiaMART with a <b>free listing</b>: <span id="aboutLine">${esc(p.about || "")}</span></p>
+    <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin:0 0 8px"><input type="checkbox" id="varyBox" ${varyDetails() ? "checked" : ""}> New business details every call (same personality)</label>
     <p style="margin:0 0 8px;font-size:14px"><b>You are selling</b> the IndiaMART paid subscription below, <b>not</b> buying or selling their products.</p>
     <p style="margin:0 0 10px;font-size:14px"><b>Goal:</b> get them interested and agree to a <b>meeting at a specific time</b>.<br>
     <span class="muted">Try opening with: "Namaste, main ___ IndiaMART se bol raha/rahi hoon. Kya do minute baat ho sakti hai?"</span></p>
@@ -189,6 +191,8 @@ function renderBrief() {
     <ul class="clean" style="font-size:13px">${plan.benefits.map(b => `<li>${esc(b)}</li>`).join("")}</ul>
     <div class="muted" style="font-size:12px;margin-top:8px">Suits ${esc(plan.suits)}. Meeting = ${esc(plan.meeting)}.</div></div>`;
 }
+function varyDetails() { try { return localStorage.getItem("varyDetails") === "1"; } catch (_) { return false; } }
+document.addEventListener("change", e => { if (e.target && e.target.id === "varyBox") { try { localStorage.setItem("varyDetails", e.target.checked ? "1" : "0"); } catch (_) {} } });
 function renderLead(s) {
   s = s || {};
   if (mode === "trainer") {
