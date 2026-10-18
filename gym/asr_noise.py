@@ -49,6 +49,13 @@ def corrupt(text: str, rng: random.Random, p: float = 0.25) -> tuple[str, list[s
                 text = re.sub(rf"\b{good}\b", bad, text, count=1, flags=re.I)
                 errors.append("product")
                 break
+    if rng.random() < p * 0.3:
+        # flipped negation (Arth V2 taxonomy): "नहीं" heard as "हां" — on a read-back this confirms a wrong value
+        flipped = re.sub(r"(?<![\u0900-\u097F\w])(नहीं|nahi|nahin)(?![\u0900-\u097F\w])",
+                         lambda m: "हां" if m.group(1) == "नहीं" else "haan", text, count=1, flags=re.I)
+        if flipped != text:
+            text = flipped
+            errors.append("flipped_negation")
     if rng.random() < p * 0.4:
         words = text.split()
         if len(words) > 4:

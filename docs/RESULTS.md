@@ -191,3 +191,15 @@ licence not stated, prototype use only). On the new, harder held-out set (4,032 
 | says "finished" mid-sentence | 13.7% | **8.9%** |
 
 "हां" after a question: p(done) 0.81 → 0.90, so it now takes the 200 ms fast path.
+
+## 14. Recommendations from the industry reverse-engineering pass (docs/INDUSTRY_DESIGN.md), status 2026-10-18
+| Item | Status |
+|---|---|
+| P1 learned end-of-turn | done: trained Hinglish text detector (91.4%); audio Smart Turn not added |
+| P4a flipped negations | done: read-back guard (explicit "नहीं/galat" → ask for the correct value; lone low-confidence "हां" → ask "हाँ या नहीं?"), `flipped_negation` error in the gym ASR noise channel |
+| P4a FTR latency | done: Finalize → final transcript logged per turn (`ftr_ms`); first sim call 95–286 ms (SquadStack reports 67 ms for Arth V2) |
+| Vapi call control | done: silence check-in after 9 s, polite close after a second silence, 10-minute cap, phrased per role |
+| Vapi phrase lists | done (§ commit 529afe1) |
+| P9 trainer validity | done: expert/weak simulated trainees; randomised personas |
+| P5 live guard | partial: grounding guard (quantity/city), seller fabrication guard; full rules.py not wired |
+| P2, P3, P4, P4b, P6, P7, P8, P10 | open |

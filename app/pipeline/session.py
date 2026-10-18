@@ -144,6 +144,7 @@ class TurnMetrics:
     ack_ms: float = 0               # caller stops -> instant acknowledgement starts (0 = none played)
     overlap: bool = False           # caller spoke during the agent's turn; excluded from latency stats
     speculative: bool = False       # the reply was already being generated before the turn was committed
+    ftr_ms: float | None = None     # Finalize sent -> final transcript (SquadStack's "FTR" latency)
 
 
 @dataclass
@@ -227,6 +228,7 @@ class CallSession:
         self.abuse_strikes = 0
         # speculative reply: start the LLM on stable words while the silence window is still running
         self.spec: dict | None = None
+        self.silence_prompts = 0                    # Vapi-style call control: check in, then close, on silence
         self.spec_started = self.spec_hits = 0
         self.tts_stream = None
         self.play_start: float | None = None      # call-time (s) when current reply audio began
@@ -507,6 +509,7 @@ class CallSession:
         text = self._turn_text()
         if not text:
             await self._maybe_rescue()
+            await self._call_control()
             return
         last_agent = next((m["content"] for m in reversed(self.history) if m["role"] == "assistant"), "")
         budget = silence_budget_ms(text, last_agent, human_is_pitching=self.pb.ai_role == "customer")
@@ -523,19 +526,61 @@ class CallSession:
         await self._play_filler(ack)
         self._pending_ack_ms = ack.ack_ms
         heard = self._turn_text()
+        ftr = None
         if self.interim:  # ask STT to flush the in-progress segment, wait briefly for it
+            t_fin = time.monotonic()
             await self.stt.finalize()
             for _ in range(20):            # Deepgram answers Finalize in ~100-400 ms; cutting at an interim splits turns
                 await asyncio.sleep(0.03)
                 if not self.interim:
                     break
+            ftr = None if self.interim else round((time.monotonic() - t_fin) * 1000)
             if self.interim:            # take the interim as-is rather than stall
                 self.finals.append(self.interim)
                 self.final_confs.append(0.8)
                 self.interim = ""
             if not self.finals and heard:   # the final re-scored the words below threshold: trust what we heard
                 self.finals, self.final_confs = [heard], [0.6]
+        self._pending_ftr = ftr
         await self._commit_turn(silence_ms)
+
+    def _persona_female(self) -> bool:
+        return str(self.pb.voice_id).startswith(("pooja", "kavya", "neha", "simran", "priya", "ritu"))
+
+    async def _call_control(self):
+        """Silence timeout and max call length (Vapi's silenceTimeoutSeconds / maxDurationSeconds), in the voice of
+        whoever the AI is on this call."""
+        if self.reply_task and not self.reply_task.done():
+            return
+        now = self.now()
+        quiet = now - max(self.last_voice, self.play_end)
+        supplier = self.pb.ai_role == "customer"
+        if now > settings.max_call_s:
+            line = ("अच्छा, मुझे अब जाना है, बाद में बात करते हैं।" if supplier else
+                    "माफ़ कीजिए, समय काफ़ी हो गया है, बाकी जानकारी व्हाट्सएप पर भेज देती हूँ। धन्यवाद।")
+            await self._event("max_duration")
+            return await self._system_line(line, end=True)
+        if quiet < settings.silence_timeout_s or self.in_speech:
+            return
+        if self.silence_prompts == 0:
+            self.silence_prompts = 1
+            await self._event("silence_check")
+            await self._system_line("हेलो? बोलो, सुनाई दे रहा है?" if supplier else "हेलो? क्या आप लाइन पर हैं?", end=False)
+        elif self.silence_prompts == 1:
+            self.silence_prompts = 2
+            await self._event("silence_timeout")
+            rakh = "रखती" if self._persona_female() else "रखता"
+            await self._system_line(f"अरे, कुछ बोल ही नहीं रहे, फ़ोन {rakh} हूँ।" if supplier else
+                                    "लगता है लाइन में दिक्कत है, मैं बाद में कॉल करती हूँ। धन्यवाद, नमस्ते।", end=True)
+
+    async def _system_line(self, text: str, end: bool):
+        await self._set_state("thinking")
+
+        async def run():
+            await self._speak(text, None)
+            if end:
+                self.pending_tags = ["END_CALL"]
+        self.reply_task = asyncio.create_task(run())
 
     async def _maybe_rescue(self):
         """The caller spoke (VAD) but the stream gave no words: short answers like "हां" after the agent stops are
@@ -602,6 +647,7 @@ class CallSession:
         return b"".join(p.tobytes() for p in parts[::-1])
 
     async def _commit_turn(self, endpoint_ms: float):
+        self.silence_prompts = 0
         text = " ".join(self.finals).strip()
         if not text:
             self._clear_turn()
@@ -618,7 +664,8 @@ class CallSession:
         await self.send_json({"type": "user_final", "text": text, "confidence": round(conf, 2)})
         self._clear_turn()
 
-        m = TurnMetrics(turn=len(self.metrics) + 1, endpoint_ms=round(endpoint_ms), overlap=self.turn_held)
+        m = TurnMetrics(turn=len(self.metrics) + 1, endpoint_ms=round(endpoint_ms), overlap=self.turn_held,
+                        ftr_ms=getattr(self, "_pending_ftr", None))
         self.turn_held = False
         self.metrics.append(m)
         snapshot = json.dumps(self.pb.slots, sort_keys=True, ensure_ascii=False)
@@ -689,7 +736,8 @@ class CallSession:
     def _turn_hints(self, text: str, conf: float, streak: int, snapshots: list[str], prev_user: list[str]) -> str:
         """Pure: the private hints for a caller turn (shared by the commit and the speculative draft, so a draft is
         reused only if the model would have seen exactly the same input)."""
-        hints = call_state.hints_for_turn(self.pb, text, conf, streak)
+        last_agent = next((x["content"] for x in reversed(self.history) if x["role"] == "assistant"), "")
+        hints = call_state.hints_for_turn(self.pb, text, conf, streak, last_agent)
         if any(len(text) > 25 and fuzz.token_set_ratio(text, p) >= 55 for p in prev_user[-4:]):
             # the caller is asking the same thing again: our last answer missed it (live call: asked 4x)
             hints += ("\nREPEATED QUESTION: the caller already asked this and your answer did not address it. Answer "

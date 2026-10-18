@@ -74,7 +74,8 @@ async def run_one(s: Scenario, R: Roles, noise: float, seed: int) -> dict:
         history.append({"role": "user", "content": heard})
         if hung_up:
             break
-        hints = call_state.hints_for_turn(pb, heard, conf, low_streak)
+        last_agent = next((x["content"] for x in reversed(history) if x["role"] == "assistant"), "")
+        hints = call_state.hints_for_turn(pb, heard, conf, low_streak, last_agent)
         student = R.talker.members[0].provider in ("mlx", "ollama", "vllm")   # local students: trained format
         msgs = call_state.build_messages(history, hints, student=student)
         raw, model = await agent_reply(R.talker, msgs)

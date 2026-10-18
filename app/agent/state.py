@@ -24,7 +24,15 @@ AFFIRM = {"हां", "हाँ", "हा", "जी", "सही", "है", "
           "ok", "okay", "ओके", "correct", "right", "हम्म"}
 
 
-def hints_for_turn(pb: Playbook, user_text: str, asr_conf: float, low_conf_streak: int) -> str:
+NEGATIONS = {"नहीं", "नही", "ना", "nahi", "nahin", "nai", "na", "no", "galat", "गलत", "wrong", "नो"}
+
+
+def is_readback(agent_text: str) -> bool:
+    """The agent's last line asked the caller to confirm a quantity ("2,500 मीटर, सही है?")."""
+    return "?" in agent_text and any(q["unit"] for q in extract_quantities(agent_text))
+
+
+def hints_for_turn(pb: Playbook, user_text: str, asr_conf: float, low_conf_streak: int, last_agent: str = "") -> str:
     lines = [f"CALL STATE (live, private): {json.dumps(pb.slots, ensure_ascii=False)}"]
     consistent = False      # the caller's words fit what we asked/know: low ASR confidence alone is no reason to re-ask
     if pb.id == "buyer_qualification":
@@ -66,7 +74,18 @@ def hints_for_turn(pb: Playbook, user_text: str, asr_conf: float, low_conf_strea
             else:
                 lines.append(f"Heard number {q['value']:g} but NO UNIT. Ask the unit (kg / piece / meter...).")
     words = re.sub(r"[^\w\u0900-\u097F ]", " ", user_text.lower()).split()
-    if words and len(words) <= 4 and all(w in AFFIRM for w in words):
+    readback = pb.ai_role == "agent" and is_readback(last_agent)
+    if readback and words and any(w in NEGATIONS for w in words[:3]):
+        # an explicit "no" to a read-back: the value we read back is wrong, whatever the tracker thinks
+        consistent = True
+        lines.append("The caller said NO to your read-back. Do NOT keep the value you read back; ask for the correct "
+                     "quantity (and unit) in one short question.")
+    elif readback and len(words) == 1 and words[0] in AFFIRM and asr_conf < 0.65:
+        # a lone, unclear "हां" is the classic flipped negation ("नहीं" heard as "हां", Arth V2's error taxonomy):
+        # confirming a wrong quantity on it is the most expensive mistake a qualifier can make
+        lines.append(f"The caller's 'yes' to your read-back was unclear (confidence {asr_conf:.2f}); it may have been "
+                     f"'नहीं'. Ask once more, plainly: confirm the quantity with 'हाँ या नहीं?'.")
+    elif words and len(words) <= 4 and all(w in AFFIRM for w in words):
         consistent = True                       # "हां सही है" at 0.6 confidence is still a yes
     if asr_conf < LOW_ASR_CONF and not consistent:
         lines.append(f"Speech recognition confidence was low ({asr_conf:.2f}). Briefly confirm what you heard (one short question).")

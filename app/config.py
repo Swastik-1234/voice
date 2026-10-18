@@ -79,6 +79,8 @@ class Settings:
     endpoint_silence_confident_ms: int = 200     # the trained turn detector is sure the caller has finished
     endpoint_silence_pitch_ms: int = 500         # practice calls: the human pitches in sentences with short pauses
     turn_model: bool = os.getenv("TURN_MODEL", "1") == "1"
+    silence_timeout_s: float = float(os.getenv("SILENCE_TIMEOUT_S", "9"))    # caller silent -> check in, then close
+    max_call_s: float = float(os.getenv("MAX_CALL_S", "600"))               # 10 min hard stop (Vapi default)
     speculate: bool = os.getenv("SPECULATE", "0") == "1"   # speculative reply drafts (measured: no gain, see session)
     bargein_min_speech_ms: int = 350      # user must talk this long to interrupt the agent
 
