@@ -25,7 +25,7 @@ from app.agent import state as call_state
 from app.agent.entities import extract_quantities
 from app.agent.knowledge import PITCH_WORDS, keyterms, match_city
 from app.analysis.compliance import redact_record
-from app.agent.playbooks import Playbook, call_ending_tags, normalize_tags, use_script
+from app.agent.playbooks import CLOSING_CUES, Playbook, call_ending_tags, normalize_tags, use_script
 from app.config import settings
 
 from app.pipeline.recorder import Recorder
@@ -571,6 +571,13 @@ class CallSession:
             return await self._system_line(line, end=True)
         if quiet < self.silence_timeout_s or self.in_speech:
             return
+        last_said = next((x["content"] for x in reversed(self.history) if x["role"] == "assistant"), "").lower()
+        if supplier and self.silence_prompts == 0 and any(c in last_said for c in CLOSING_CUES + ["काट", "मत करो"]):
+            # "फालतू कॉल मत करो।" then silence: a real supplier hangs up, he doesn't ask "hello?"
+            self.silence_prompts = 2
+            await self._event("silence_timeout")
+            rakh = "रखती" if self._persona_female() else "रखता"
+            return await self._system_line(f"ठीक है, फ़ोन {rakh} हूँ।", end=True)
         if self.silence_prompts == 0:
             self.silence_prompts = 1
             await self._event("silence_check")
@@ -1083,6 +1090,7 @@ class CallSession:
     # ------------------------------------------------------------------ barge-in
     async def _interrupt(self, reason: str):
         was = self.state
+        reply_done = self.reply_task is not None and self.reply_task.done()   # full text already recorded
         if self.reply_task and not self.reply_task.done():
             self.reply_task.cancel()
         if self.tts_stream:
@@ -1094,11 +1102,19 @@ class CallSession:
             played = max(0.0, stopped_at - (self.play_start or stopped_at))
             heard = self.tts_stream.spoken_text_until(played) if self.tts_stream else ""
             # the model must only remember what the caller actually HEARD
-            self.history.append({"role": "assistant", "content": (heard + " —").strip()})
-            self.transcript.append(TranscriptEntry("assistant", heard, self.play_start or 0, self.now(), interrupted=True))
+            if reply_done and self.history and self.history[-1]["role"] == "assistant" and self.transcript \
+                    and self.transcript[-1].role == "assistant":
+                # the reply had already been recorded in full (audio still playing): cut it back, don't duplicate
+                self.history[-1]["content"] = (heard + " —").strip()
+                self.transcript[-1].text, self.transcript[-1].interrupted = heard, True
+                self.transcript[-1].t_end = self.now()
+                await self.send_json({"type": "agent_text", "text": heard, "interrupted": True, "replace": True})
+            else:
+                self.history.append({"role": "assistant", "content": (heard + " —").strip()})
+                self.transcript.append(TranscriptEntry("assistant", heard, self.play_start or 0, self.now(), interrupted=True))
+                await self.send_json({"type": "agent_text", "text": heard, "interrupted": True})
             if self.agent_segments:
                 self.agent_segments[-1][1] = self.now()
-            await self.send_json({"type": "agent_text", "text": heard, "interrupted": True})
             if self.metrics:
                 self.metrics[-1].interrupted = True
         elif was == "thinking":

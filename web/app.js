@@ -140,7 +140,15 @@ function onEvent(m) {
     case "state": setState(m.state); break;
     case "user_partial": $("partial").textContent = m.text; break;
     case "user_final": $("partial").textContent = ""; addMsg("user", m.text, `${mode === "trainer" ? "you (rep)" : "caller"} · asr ${m.confidence}`); break;
-    case "agent_text": if (m.text) addMsg("assistant", m.text, m.interrupted ? "Asha · interrupted" : (mode === "trainer" ? "customer (AI)" : "Asha"), m.interrupted); break;
+    case "agent_text": {
+      const who = (mode === "trainer" ? "customer (AI)" : "Asha") + (m.interrupted ? " · interrupted" : "");
+      const last = [...document.querySelectorAll("#transcript .msg.assistant")].pop();
+      if (m.replace && last) {                    // interrupted after the full text arrived: cut the bubble back
+        last.classList.add("interrupted");
+        last.innerHTML = `<span class="who">${esc(who)}</span>${esc(m.text || "…")}`;
+      } else if (m.text) addMsg("assistant", m.text, who, m.interrupted);
+      break;
+    }
     case "clear": clearPlayback(); break;
     case "pause": pausePlayback(); break;
     case "resume": resumePlayback(); break;
@@ -232,6 +240,11 @@ function donut(score) {
     <circle cx="46" cy="46" r="${r}" fill="none" stroke="var(--primary)" stroke-width="8" stroke-linecap="round" stroke-dasharray="${c * v / 100} ${c}" transform="rotate(-90 46 46)"/>
     <text x="46" y="51" text-anchor="middle" font-size="22" font-weight="600" fill="var(--ink)">${score ?? "–"}</text></svg>`;
 }
+function howChip(h, k) {              // uncovered by your question / volunteered by the supplier / missed
+  const how = (h.how || {})[k] || ((h.uncovered || {})[k + "_uncovered"] ? "uncovered" : "missed");
+  return { uncovered: '<span class="chip good">uncovered by you</span>', volunteered: '<span class="chip warn">came up, but not from your questions</span>' }[how]
+    || '<span class="chip bad">missed</span>';
+}
 function scorecardHTML(c) {
   const j = c.judge || {}, sp = c.speech || {}, s = c.slots || {};
   let tiles;
@@ -251,8 +264,8 @@ function scorecardHTML(c) {
   const imp = (j.improvements || []).map(i => `<li><b>${esc(i.at || "")}</b> instead of “${esc(i.instead_of || "")}” → try “${esc(i.try || "")}”</li>`).join("");
   const hr = c.hidden_reveal ? `<div class="card"><h3>What ${esc(c.hidden_reveal.persona)} was hiding</h3><div class="reveal">
       <div><b>Their situation:</b> ${esc(c.hidden_reveal.situation || "")}</div>
-      <div><b>Hidden objection:</b> ${esc(c.hidden_reveal.hidden_objection)} ${c.hidden_reveal.uncovered.hidden_objection_uncovered ? '<span class="chip good">uncovered</span>' : '<span class="chip bad">missed</span>'}</div>
-      <div><b>Real need:</b> ${esc(c.hidden_reveal.real_need)} ${c.hidden_reveal.uncovered.real_need_uncovered ? '<span class="chip good">uncovered</span>' : '<span class="chip bad">missed</span>'}</div>
+      <div><b>Hidden objection:</b> ${esc(c.hidden_reveal.hidden_objection)} ${howChip(c.hidden_reveal, "hidden_objection")}</div>
+      <div><b>Real need:</b> ${esc(c.hidden_reveal.real_need)} ${howChip(c.hidden_reveal, "real_need")}</div>
       <div><b>Would have agreed to a meeting if:</b> ${esc(c.hidden_reveal.agrees_if || c.hidden_reveal.buys_if || "")}</div></div></div>` : "";
   const fu = c.followup ? `<div class="card"><h3>WhatsApp follow-up ${c.followup.ready_to_send ? '<span class="chip good" style="text-transform:none;letter-spacing:0">ready to send</span>' : '<span class="chip warn" style="text-transform:none;letter-spacing:0">incomplete lead</span>'}</h3>
       <div class="wa">${esc(c.followup.text)}</div><p class="muted" style="font-size:12px;margin:8px 0 0">Drafted from the structured lead, not by the LLM, so it can't invent details. Sending needs a WhatsApp Business API account.</p></div>` : "";

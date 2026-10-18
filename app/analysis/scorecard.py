@@ -178,6 +178,31 @@ Give at most 3 improvements, the most important first, each anchored to a moment
     return out
 
 
+async def hidden_info_check(llm: LLM, rec: dict) -> dict:
+    """Focused check (a field buried in the big scorecard JSON was answered 'missed' even when the supplier had said
+    it): for each hidden fact, did the supplier say it, and was it in reply to a trainee question?"""
+    h = rec["context"]["hidden"]
+    pairs, prev = [], ""
+    for t in rec["transcript"]:
+        if t["role"] == "user":
+            prev = t["text"]
+        elif t["text"]:
+            pairs.append(f"TRAINEE: {prev or '-'}\nSUPPLIER: {t['text']}")
+    msgs = [{"role": "system", "content":
+             "You check a sales practice call. For each FACT, decide whether the SUPPLIER expressed it at any point "
+             "(any wording or language counts, including Hindi), and if so whether the TRAINEE line right before was a "
+             "question that invited it (about their business, enquiries, past experience or worries). "
+             'Return JSON {"hidden_objection": {"said": bool, "asked": bool}, "real_need": {"said": bool, "asked": bool}}.'},
+            {"role": "user", "content": f"FACT hidden_objection: {h['hidden_objection']}\nFACT real_need: {h['real_need']}\n\n"
+                                        + "\n\n".join(pairs)}]
+    out = await llm.complete_json(msgs, max_tokens=300, reasoning=None, temperature=0.0)
+    how = {}
+    for k in ("hidden_objection", "real_need"):
+        v = out.get(k) or {}
+        how[k] = "uncovered" if v.get("said") and v.get("asked") else "volunteered" if v.get("said") else "missed"
+    return how
+
+
 async def build(llm: LLM, rec: dict) -> dict:
     card = {"call_id": rec["call_id"], "mode": rec["mode"], "ai_role": rec.get("ai_role", "agent"),
             "slots": rec.get("slots"), "speech": speech_metrics.compute(rec)}
@@ -195,4 +220,9 @@ async def build(llm: LLM, rec: dict) -> dict:
                                                            "plan_pitched", "meeting_asked")},
         }
         card["weights"] = {k: w for k, (w, _) in _criteria("trainer").items()}
+        try:
+            card["hidden_reveal"]["how"] = await hidden_info_check(llm, rec)
+        except Exception as e:
+            card["hidden_reveal"]["how"] = {}
+            card["hidden_reveal"]["how_error"] = str(e)[:200]
     return card
