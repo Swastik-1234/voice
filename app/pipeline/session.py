@@ -75,7 +75,14 @@ SELLER_FORBIDDEN = re.compile(r"पेमेंट\s*(मिल|आ\s*गया|
 PHRASE_END = re.compile(r"([.!?।]+[\"')]?\s)|(,\s)")
 BACKCHANNEL = {"haan", "haa", "ha", "ji", "hmm", "hm", "ok", "okay", "achha", "accha", "theek", "hai", "han",
                "हाँ", "हां", "जी", "हम्म", "ओके", "अच्छा", "ठीक", "है", "yes", "yeah", "right",
-               "boliye", "bolo", "bataiye", "बोलिए", "बोलो", "बताइए"}
+               "boliye", "bolo", "bataiye", "बोलिए", "बोलो", "बताइए",
+               # Vapi's acknowledgementPhrases idea, in Hinglish: listening sounds never stop the agent
+               "समझ", "गया", "गई", "सही", "बिल्कुल", "जी हां", "हाँ जी", "accha", "samjha", "samajh", "gaya", "sure",
+               "got", "it", "i", "see", "mm", "mhmm", "uh-huh", "yeah", "हम्म्म", "अच्छा जी", "ठीक है"}
+# Vapi's interruptionPhrases idea: these words mean "stop talking NOW", even alone and even quietly
+INTERRUPT_WORDS = {"ruko", "रुको", "रुकिए", "rukiye", "wait", "stop", "hold", "ek", "एक", "minute", "मिनट", "second",
+                   "सेकंड", "suniye", "सुनिए", "suno", "सुनो", "nahi", "नहीं", "nahin", "no", "लेकिन", "lekin", "but",
+                   "par", "पर", "actually", "bas", "बस", "arre", "अरे", "matlab", "मतलब", "sorry", "excuse"}
 
 
 def voice_script(tts) -> str:
@@ -385,7 +392,9 @@ class CallSession:
         if not recent or seg is None or (seg[1] - seg[0]) < 0.3 and not self.in_speech:
             return
         need = 2 if self.user_level else 3        # uncalibrated: can't tell caller from background yet
-        if need == 2 and self._loud_burst(seg):
+        if any(w.strip(".,?!।") in INTERRUPT_WORDS for w in self._real_words()) and self.state == "speaking":
+            need = 1                              # "ruko", "ek minute", "nahi", "lekin": stop now (Vapi-style phrases)
+        elif need == 2 and self._loud_burst(seg):
             need = 1                              # one clear word spoken loudly into the mic ("ruko", "sir") is enough
         # words starting within 0.8 s of the turn we just cut are the SAME sentence (we committed mid-utterance):
         # one word is enough evidence, and the undo below merges them back into that turn
