@@ -27,6 +27,8 @@ from app.agent.knowledge import PITCH_WORDS, keyterms, match_city
 from app.analysis.compliance import redact_record
 from app.agent.playbooks import Playbook, call_ending_tags, normalize_tags, use_script
 from app.config import settings
+
+TT = settings.tt
 from app.pipeline.recorder import Recorder
 from app.pipeline.turn import silence_budget_ms
 from app.pipeline.vad import SileroVAD
@@ -99,8 +101,6 @@ def voice_script(tts) -> str:
     return "roman"
 
 
-MIN_WORD_CONF = 0.4   # words below this are usually noise hallucinations ("Carro, carro" from a fan)
-NEAR_FIELD_RATIO = 0.33  # a word quieter than 1/3 of the caller's own level (~ -10 dB) = someone in the background
 
 
 _UNIT_AFTER = r"\s*(?:kg|kilo|ton|tonne|piece|pieces|pcs|meter|metre|litre|liter|bag|box|quintal|set|roll|किलो|टन|पीस|मीटर|लीटर)"
@@ -316,7 +316,7 @@ class CallSession:
                 self.speech_run_ms += FRAME_MS
                 self.silence_run_ms = 0
                 self.last_voice = t
-                if not self.in_speech and self.speech_run_ms >= 96:
+                if not self.in_speech and self.speech_run_ms >= TT.vad_speech_start_ms:
                     self.in_speech = True
                     self.user_segments.append([t - self.speech_run_ms / 1000, t])
                     if self.turn_start is None:
@@ -327,7 +327,7 @@ class CallSession:
                 await self._maybe_barge_in()
             else:
                 self.silence_run_ms += FRAME_MS
-                if self.silence_run_ms >= 200:
+                if self.silence_run_ms >= TT.vad_speech_end_ms:
                     if self.in_speech and self.state == "listening":
                         # the caller just stopped: make the STT emit what it has NOW instead of after its own
                         # endpointing (short answers like "हां" otherwise surface ~1-1.5 s later, or never)
@@ -343,10 +343,10 @@ class CallSession:
     async def _maybe_soft_pause(self):
         """Stage 1 (~0.3 s): the caller's own loud voice over ours -> pause playback now, like a person stopping
         mid-word. STT words lag speech by 0.4-1.5 s, so waiting for them made the agent finish its sentence first."""
-        if (self.state != "speaking" or self.paused_at is not None or not self.user_level or self.false_pauses >= 2
-                or self.speech_run_ms < 300 or len(self.frame_rms) < 10):
+        if (self.state != "speaking" or self.paused_at is not None or not self.user_level or self.false_pauses >= TT.soft_pause_max_false
+                or self.speech_run_ms < TT.soft_pause_min_speech_ms or len(self.frame_rms) < 10):
             return
-        if float(np.percentile(self.frame_rms[-10:], 75)) < 0.6 * self.user_level:
+        if float(np.percentile(self.frame_rms[-10:], 75)) < TT.soft_pause_level_ratio * self.user_level:
             return                                 # quiet: background voice or our own echo, not the caller
         self.paused_at = self.now()
         await self.send_json({"type": "pause"})
@@ -355,7 +355,7 @@ class CallSession:
     async def _resume_if_false_alarm(self):
         """Stage 2 timeout: no confirmed words -> it was a cough/"hmm"; continue exactly where we paused."""
         now = self.now()
-        if self.in_speech or now - self.paused_at < 1.3 or now - self.last_voice < 0.6:
+        if self.in_speech or now - self.paused_at < TT.soft_pause_resume_after_s or now - self.last_voice < TT.soft_pause_quiet_s:
             return
         gap = now - self.paused_at
         self.play_end += gap
@@ -368,10 +368,10 @@ class CallSession:
 
     def _loud_burst(self, seg) -> bool:
         """The caller's own voice, close to the mic: >= 0.4 s and at least 60% of their usual loudness."""
-        if not self.user_level or seg[1] - seg[0] < 0.4:
+        if not self.user_level or seg[1] - seg[0] < TT.loud_word_min_s:
             return False
         frames = self.frame_rms[int(seg[0] * 1000 / FRAME_MS): int(seg[1] * 1000 / FRAME_MS) + 1]
-        return bool(frames) and float(np.percentile(frames, 75)) >= 0.6 * self.user_level
+        return bool(frames) and float(np.percentile(frames, 75)) >= TT.loud_word_level_ratio * self.user_level
 
     def _real_words(self) -> list[str]:
         """Words heard since the last commit that are not backchannels and not an echo of the agent."""
@@ -390,8 +390,8 @@ class CallSession:
         # short interruption ("No, should be 5") was never acted on: the agent finished its sentence first. Accept
         # words from a speech burst that ended up to 1.5 s ago, as long as the burst itself was real speech (>= 0.3 s).
         seg = self.user_segments[-1] if self.user_segments else None
-        recent = self.in_speech or (seg is not None and self.now() - seg[1] < 1.5)
-        if not recent or seg is None or (seg[1] - seg[0]) < 0.3 and not self.in_speech:
+        recent = self.in_speech or (seg is not None and self.now() - seg[1] < TT.barge_recent_burst_s)
+        if not recent or seg is None or (seg[1] - seg[0]) < TT.barge_min_burst_s and not self.in_speech:
             return
         need = 2 if self.user_level else 3        # uncalibrated: can't tell caller from background yet
         if any(w.strip(".,?!।") in INTERRUPT_WORDS for w in self._real_words()) and self.state == "speaking":
@@ -401,7 +401,7 @@ class CallSession:
         # words starting within 0.8 s of the turn we just cut are the SAME sentence (we committed mid-utterance):
         # one word is enough evidence, and the undo below merges them back into that turn
         continuation = (self.state == "thinking" and self.first_new_word is not None
-                        and self.first_new_word - self.committed_until < 0.8)
+                        and self.first_new_word - self.committed_until < TT.continuation_gap_s)
         if continuation:
             need = 1
         if len(self._real_words() if not continuation else self._turn_text().split()) < need:
@@ -432,7 +432,7 @@ class CallSession:
             return ev.text.strip()
         kept = []
         for w in ev.words:
-            if w.get("confidence", 1) < MIN_WORD_CONF:
+            if w.get("confidence", 1) < TT.min_word_conf:
                 # Low confidence alone isn't noise: Deepgram scores a lone "हां" at 0.2-0.5. Keep it when the agent is
                 # silent and the word is loud (the caller, close to the mic); drop it otherwise (fan, TV, echo).
                 e = self._word_energy(w)
@@ -449,7 +449,7 @@ class CallSession:
             # (false barge-ins). During the caller's own turn every confident word is accepted.
             gating = self.state in ("speaking", "thinking")
             level = self.user_level
-            if gating and e is not None and level and e < NEAR_FIELD_RATIO * level:
+            if gating and e is not None and level and e < TT.near_field_ratio * level:
                 if ev.is_final:
                     self.dropped_bg_words += 1
                 continue
@@ -464,7 +464,7 @@ class CallSession:
             if text:
                 self.finals.append(text)
                 self.final_confs.append(ev.confidence)
-                self.final_words += [w for w in ev.words if w.get("confidence", 1) >= MIN_WORD_CONF]
+                self.final_words += [w for w in ev.words if w.get("confidence", 1) >= TT.min_word_conf]
             self.interim = ""
         else:
             self.interim = text
@@ -596,19 +596,19 @@ class CallSession:
         if i > self.rescue_seg:
             # only real caller speech: long enough, while the agent was silent, and loud enough to be the caller
             # (an answer may START over the agent's last syllable: browser playback lags our clock slightly)
-            if e - s < 0.2 or now - e < 0.5 or e < self.play_end + 0.2:
+            if e - s < TT.rescue_min_burst_s or now - e < TT.rescue_finalize_after_s or e < self.play_end + 0.2:
                 return
             s = max(s, self.play_end - 0.3)
             seg = self.frame_rms[int(s * 1000 / FRAME_MS): int(e * 1000 / FRAME_MS) + 1]
             loud = float(np.percentile(seg, 75)) if seg else 0.0
-            floor = 0.5 * self.user_level if self.user_level else 1500.0
+            floor = 0.5 * self.user_level if self.user_level else TT.rescue_floor_rms
             self.rescue_seg = i
             if loud < floor:
                 return
             self.rescue_t = now
             await self.stt.finalize()
             return
-        if now - self.rescue_t < 0.7:
+        if now - self.rescue_t < TT.rescue_batch_after_s:
             return
         self.rescue_t = 0.0
         if not hasattr(self.stt, "rescue"):
@@ -623,7 +623,7 @@ class CallSession:
                 return
             finally:
                 self.rescue_task = None
-            if not text or conf < 0.8 or self._turn_text() or self.state != "listening":
+            if not text or conf < TT.rescue_min_conf or self._turn_text() or self.state != "listening":
                 return
             last_agent = next((m["content"] for m in reversed(self.history) if m["role"] == "assistant"), "")
             if last_agent and fuzz.partial_ratio(text.lower(), last_agent.lower()) >= 80:
@@ -742,6 +742,12 @@ class CallSession:
             # the caller is asking the same thing again: our last answer missed it (live call: asked 4x)
             hints += ("\nREPEATED QUESTION: the caller already asked this and your answer did not address it. Answer "
                       "EXACTLY what they are asking now, in different words, in one or two sentences.")
+        if self.now() > settings.max_call_s - 60:
+            # soft limit a minute before the hard stop: close naturally instead of being cut off
+            hints += ("\nWRAP UP: you need to leave soon. End naturally in this reply or the next one."
+                      if self.pb.ai_role == "customer" else
+                      "\nWRAP UP: the call is near its time limit. Move to the close now: confirm the next step in one "
+                      "sentence and thank them.")
         if self.pb.ai_role == "agent" and len(snapshots) >= 4 and len(set(snapshots[-4:])) == 1:
             # three caller turns in a row added nothing: stop re-asking, move to another channel
             hints += ("\nSTUCK: the last 3 exchanges added no new information (likely a bad line or unclear audio). "

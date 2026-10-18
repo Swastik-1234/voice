@@ -11,3 +11,4 @@ rapidfuzz
 openai
 scikit-learn
 joblib
+pytest

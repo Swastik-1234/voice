@@ -420,7 +420,7 @@ async function loadControl() {
     <div class="field"><span class="k">ASR test set</span><span class="v"><a href="/record">Record real-voice test lines →</a></span><span></span></div>`;
   const t = c.turn_taking;
   $("ctTurn").innerHTML = `<div class="kv"><span class="k">Endpoint silence</span><span>${t.endpoint_ms} ms (complete phrase) · ${t.endpoint_incomplete_ms} ms after "aur…", "500…"</span>
-    <span class="k">Barge-in</span><span>${t.bargein_min_speech_ms} ms of speech + 2 confirmed words, near-field gated, echo-filtered</span>
+    <span class="k">Barge-in</span><span>pause after ${t.soft_pause_ms} ms of the caller's voice; stop on 1-2 confirmed words (one stop-word like "ruko" is enough); resume after ${t.resume_after_s} s if no words; near-field gated, echo-filtered</span>
     <span class="k">VAD threshold</span><span>${t.vad_threshold} (Silero v5, 32 ms frames)</span></div>`;
 }
 

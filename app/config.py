@@ -18,6 +18,31 @@ OFFLINE = os.getenv("PROFILE", "") == "offline"
 LOCAL_LLM = os.getenv("LOCAL_LLM", "mlx:mlx-community/Qwen3-4B-Instruct-2507-4bit")
 
 
+@dataclass(frozen=True)
+class TurnTaking:
+    """Every turn-taking threshold in one place (they were literals spread across session.py). Values are the
+    measured ones; see docs/SYSTEM_DESIGN.md §4-6 for where each came from."""
+    vad_speech_start_ms: int = 96          # VAD speech run before a segment starts
+    vad_speech_end_ms: int = 200           # VAD silence that ends a segment (and triggers Finalize)
+    min_word_conf: float = 0.4             # below: usually noise hallucinations ("Carro, carro" from a fan)
+    near_field_ratio: float = 0.33         # word quieter than this x caller level while agent speaks = background
+    soft_pause_min_speech_ms: int = 300    # stage-1 barge-in: caller voice this long over the agent -> pause
+    soft_pause_level_ratio: float = 0.6    # ... and at least this loud vs the caller's own level
+    soft_pause_resume_after_s: float = 1.3 # no confirming words within this -> resume (false alarm)
+    soft_pause_quiet_s: float = 0.6        # ... and the caller has been quiet this long
+    soft_pause_max_false: int = 2          # false pauses per reply before soft-pause switches off (echo)
+    barge_recent_burst_s: float = 1.5      # STT words from a burst that ended this recently still count
+    barge_min_burst_s: float = 0.3         # shortest burst that can barge in
+    loud_word_min_s: float = 0.4           # one word barges in if the burst is this long ...
+    loud_word_level_ratio: float = 0.6     # ... and this loud
+    continuation_gap_s: float = 0.8        # words this soon after a commit continue the same sentence
+    rescue_min_burst_s: float = 0.2        # missed-answer rescue: shortest real speech burst
+    rescue_finalize_after_s: float = 0.5   # silence before forcing Finalize
+    rescue_batch_after_s: float = 0.7      # then wait this long before batch re-recognition
+    rescue_floor_rms: float = 1500.0       # loudness floor before the caller's level is calibrated
+    rescue_min_conf: float = 0.8           # batch result accepted only above this confidence
+
+
 @dataclass
 class Settings:
     # --- providers ---
@@ -79,10 +104,10 @@ class Settings:
     endpoint_silence_confident_ms: int = 200     # the trained turn detector is sure the caller has finished
     endpoint_silence_pitch_ms: int = 500         # practice calls: the human pitches in sentences with short pauses
     turn_model: bool = os.getenv("TURN_MODEL", "1") == "1"
+    tt: TurnTaking = field(default_factory=TurnTaking)
     silence_timeout_s: float = float(os.getenv("SILENCE_TIMEOUT_S", "9"))    # caller silent -> check in, then close
     max_call_s: float = float(os.getenv("MAX_CALL_S", "600"))               # 10 min hard stop (Vapi default)
     speculate: bool = os.getenv("SPECULATE", "0") == "1"   # speculative reply drafts (measured: no gain, see session)
-    bargein_min_speech_ms: int = 350      # user must talk this long to interrupt the agent
 
     calls_dir: Path = field(default_factory=lambda: ROOT / "data" / "calls")
 

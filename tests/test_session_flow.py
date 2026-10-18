@@ -1,0 +1,70 @@
+"""CallSession end to end with fake providers: commit a turn, reply, cap, hang-up, and grounding guard."""
+import asyncio
+
+from app.agent.playbooks import make_playbook
+from app.pipeline.session import MAX_REPLY_CHARS, CallSession
+from app.providers.base import TranscriptEvent
+from tests.fakes import FakeLLM, FakeSTT, FakeTTS
+
+
+def make(mode, scenario, llm):
+    sent = []
+
+    async def send_json(d):
+        sent.append(d)
+
+    async def send_audio(b): ...
+    s = CallSession(make_playbook(mode, scenario), lambda cb, keyterms=None: FakeSTT(cb), FakeTTS(), llm,
+                    send_json, send_audio, state_llm=None)
+    return s, sent
+
+
+async def say(s, text):
+    await s._on_transcript(TranscriptEvent(text=text, is_final=True, confidence=0.95))
+    s.last_voice = s.now() - 2.0                                  # the caller has been quiet for 2 s
+    s.last_text_change = s.now() - 2.0
+    await s._tick()
+    if s.reply_task:
+        await asyncio.wait_for(s.reply_task, 5)
+
+
+def spoken(sent):
+    return [d["text"] for d in sent if d.get("type") == "agent_text"]
+
+
+def test_turn_reply_and_length_cap():
+    async def run():
+        long = "ठीक है। " + "हमारे पास बहुत सारे फायदे हैं और ये प्लान आपके लिए बहुत अच्छा रहेगा। " * 6
+        s, sent = make("buyer_qualification", "PVC Pipe", FakeLLM(long))
+        s.state = "listening"
+        await say(s, "हां मुझे पीवीसी पाइप चाहिए")
+        out = spoken(sent)[-1]
+        assert out and len(out) <= MAX_REPLY_CHARS + 80        # stopped after the sentence crossing the cap
+    asyncio.run(run())
+
+
+def test_caller_hangup_gets_one_goodbye():
+    async def run():
+        llm = FakeLLM("ये संदेश कभी नहीं बोला जाना चाहिए।")
+        s, sent = make("seller_pitch", "Ramesh ji", llm)
+        s.state = "listening"
+        await say(s, "अभी call cut कीजिए")
+        assert "धन्यवाद" in spoken(sent)[-1] or "थैंक" in spoken(sent)[-1]
+        assert llm.calls == []                                   # no LLM call for a hang-up
+        assert s.pending_tags == ["END_CALL"]
+    asyncio.run(run())
+
+
+def test_ungrounded_quantity_is_not_spoken():
+    async def run():
+        s, sent = make("buyer_qualification", "PVC Pipe", FakeLLM("ठीक है, 100 मीटर नोट कर लिया।"))
+        s.state = "listening"
+        await say(s, "Dehai haza meter")
+        assert "100 मीटर" not in spoken(sent)[-1]
+    asyncio.run(run())
+
+
+def test_wrap_up_hint_near_time_limit():
+    s, _ = make("seller_pitch", "Ramesh ji", FakeLLM())
+    s.t0 -= 560                                                  # 9 min 20 s into the call
+    assert "WRAP UP" in s._turn_hints("ठीक है", 0.9, 0, [], [])
