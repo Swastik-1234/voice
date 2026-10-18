@@ -70,6 +70,9 @@ class Playbook:
     opening: str | None             # what the AI says first; None = human speaks first
     context: dict = field(default_factory=dict)  # scenario details (enquiry, persona...)
     script: str = "roman"           # "roman" for Cartesia, "devanagari" for the on-device Kokoro voice
+    # Per-scenario behaviour plan (Vapi's per-assistant plan idea): overrides for config.TurnTaking fields and the
+    # call-control limits, so a scenario is tuned in data, not code
+    plan: dict = field(default_factory=dict)
 
     def system_prompt(self) -> str:
         return BUILDERS[self.id](self)
@@ -351,7 +354,9 @@ def make_playbook(mode: str, scenario: str | dict | None = None) -> Playbook:
         ctx = scenario if isinstance(scenario, dict) else (
             next((p for p in TRAINER_PERSONAS if p["id"] == scenario), None) or TRAINER_PERSONAS[0])
         return Playbook(mode, f"Practice: {ctx['name']} ({ctx['label'].lower()})", "customer", ctx["voice"],
-                        json.loads(json.dumps(TRAINER_SLOTS)), ctx.get("opening_roman", "Haan, hello? Kaun bol raha hai?"), ctx)
+                        json.loads(json.dumps(TRAINER_SLOTS)), ctx.get("opening_roman", "Haan, hello? Kaun bol raha hai?"), ctx,
+                        # trainees pause to think and calls run longer; the supplier is harder to talk over
+                        plan={"silence_timeout_s": 14, "max_call_s": 900, "soft_pause_min_speech_ms": 350})
     raise ValueError(mode)
 
 

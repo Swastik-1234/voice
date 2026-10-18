@@ -68,3 +68,11 @@ def test_wrap_up_hint_near_time_limit():
     s, _ = make("seller_pitch", "Ramesh ji", FakeLLM())
     s.t0 -= 560                                                  # 9 min 20 s into the call
     assert "WRAP UP" in s._turn_hints("ठीक है", 0.9, 0, [], [])
+
+
+def test_per_playbook_plan_overrides():
+    s, _ = make("trainer", "sunil_angry", FakeLLM())
+    b, _ = make("buyer_qualification", "PVC Pipe", FakeLLM())
+    assert s.tt.soft_pause_min_speech_ms == 350 and s.silence_timeout_s == 14 and s.max_call_s == 900
+    assert b.tt.soft_pause_min_speech_ms == 300 and b.silence_timeout_s == 9
+    assert s.config_variant != b.config_variant
