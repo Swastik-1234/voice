@@ -203,3 +203,20 @@ licence not stated, prototype use only). On the new, harder held-out set (4,032 
 | P9 trainer validity | done: expert/weak simulated trainees; randomised personas |
 | P5 live guard | partial: grounding guard (quantity/city), seller fabrication guard; full rules.py not wired |
 | P2, P3, P4, P4b, P6, P7, P8, P10 | open |
+
+## 15. Simulated phone line: clean 16 kHz vs 8 kHz G.711 mu-law + 1% packet loss (2026-10-18)
+[training/asr/eval_phone.py](../training/asr/eval_phone.py): real human recordings through a simulated phone line
+(300-3400 Hz band, mu-law companding, 20 ms packet loss). A proxy for real lines (no echo, AGC or operator noise).
+
+| | Deepgram nova-3 (hi, live config) | our fine-tuned Whisper (MLX) |
+|---|---|---|
+| Your voice, 25 lines, quantity accuracy, clean | 88% | 88% |
+| Your voice, quantity accuracy, **phone** | **48%** | **88%** |
+| Your voice, CER clean → phone | 19.6% → 28.3% | 31.3% → 51.7% |
+| 60 real code-switched clips, CER clean → phone | 11.3% → 11.1% | – |
+
+General speech survives the phone line; **quantities don't**: on narrowband audio Deepgram hears unit words as
+numbers ("पाँच सौ piece" → "पांच सौ बीस", "बीस tonne" → "बीस 10") and returned one empty transcript. Our Whisper
+was trained with telephone band-limiting, so its quantities hold (its overall CER still rises). For phone lines:
+route quantity turns through our Whisper (or ensemble with Deepgram) and re-test on real 8 kHz recordings before
+going live, as SquadStack's Arth V2 work suggests.
