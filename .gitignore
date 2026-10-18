@@ -9,3 +9,5 @@ data/recordings/
 models/
 data/turn/
 data/external/
+baseline/calls/
+baseline/server.log

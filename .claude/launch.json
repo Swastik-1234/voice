@@ -6,6 +6,12 @@
       "runtimeExecutable": ".venv/bin/uvicorn",
       "runtimeArgs": ["app.server:app", "--port", "8765"],
       "port": 8765
+    },
+    {
+      "name": "sarvam-baseline",
+      "runtimeExecutable": ".venv/bin/uvicorn",
+      "runtimeArgs": ["baseline.server:app", "--port", "8770"],
+      "port": 8770
     }
   ]
 }

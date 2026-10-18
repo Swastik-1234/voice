@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plain Sarvam Baseline</title>
+<style>
+  :root { --bg:#f7f7f5; --card:#fff; --ink:#1d1d1b; --muted:#6b6b66; --line:#e3e3de; --accent:#b4532a; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#171716; --card:#222220; --ink:#ecece8; --muted:#a0a09a; --line:#353532; --accent:#e08a5f; } }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui, sans-serif; }
+  main { max-width:720px; margin:0 auto; padding:24px 16px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  p.sub { color:var(--muted); margin:0 0 16px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:12px; }
+  select, button { font:inherit; padding:8px 12px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  #status { color:var(--muted); font-size:13px; }
+  #log { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; min-height:200px; }
+  .msg { margin:6px 0; } .who { font-size:12px; color:var(--muted); display:block; }
+  #fb { white-space:pre-wrap; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; margin-top:12px; display:none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Plain Sarvam baseline</h1>
+  <p class="sub">Sarvam STT (its own VAD) → sarvam-105b → Bulbul v3. No custom turn-taking, barge-in, guards or training.
+    You are the IndiaMART sales trainee; the AI is the supplier.</p>
+  <div class="row">
+    <select id="persona"></select>
+    <button class="primary" id="start">Start call</button>
+    <button id="end" disabled>End call</button>
+    <span id="status"></span>
+  </div>
+  <div id="log"></div>
+  <div id="fb"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let ws, ctx, stream, proc, playAt = 0;
+fetch('/personas').then(r => r.json()).then(ps => {
+  for (const p of ps) $('persona').add(new Option(`${p.name}: ${p.label}`, p.id));
+  $('persona').value = 'sunil_angry';
+});
+function add(who, text) {
+  const d = document.createElement('div'); d.className = 'msg';
+  d.innerHTML = `<span class="who">${who}</span>`; d.append(text);
+  $('log').append(d); d.scrollIntoView({block: 'end'});
+}
+async function play(buf) {               // queue each reply after the previous one (no interruption)
+  const audio = await ctx.decodeAudioData(buf);
+  const src = ctx.createBufferSource(); src.buffer = audio; src.connect(ctx.destination);
+  playAt = Math.max(playAt, ctx.currentTime); src.start(playAt); playAt += audio.duration;
+}
+$('start').onclick = async () => {
+  $('log').innerHTML = ''; $('fb').style.display = 'none';
+  ctx = new AudioContext({sampleRate: 16000});
+  stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true}});
+  const src = ctx.createMediaStreamSource(stream);
+  proc = ctx.createScriptProcessor(2048, 1, 1);
+  src.connect(proc); proc.connect(ctx.destination);
+  ws = new WebSocket(`ws://${location.host}/ws?persona=${$('persona').value}`);
+  ws.binaryType = 'arraybuffer';
+  proc.onaudioprocess = e => {
+    if (ws.readyState !== 1) return;
+    const f = e.inputBuffer.getChannelData(0), s = new Int16Array(f.length);
+    for (let i = 0; i < f.length; i++) s[i] = Math.max(-1, Math.min(1, f[i])) * 32767;
+    ws.send(s.buffer);
+  };
+  ws.onmessage = e => {
+    if (typeof e.data !== 'string') return play(e.data);
+    const m = JSON.parse(e.data);
+    if (m.type === 'agent') add('supplier (AI)', m.text);
+    else if (m.type === 'user') add('you', m.text);
+    else if (m.type === 'vad') $('status').textContent = m.signal === 'START_SPEECH' ? 'hearing you…' : 'thinking…';
+    else if (m.type === 'error') add('error', m.text);
+    else if (m.type === 'feedback') {
+      $('fb').style.display = 'block';
+      $('fb').textContent = `Call ${m.id} · reply latency p50: ${m.p50 ?? '–'} s\n\n${m.text}`;
+      $('status').textContent = 'saved';
+    }
+  };
+  $('start').disabled = true; $('end').disabled = false; $('status').textContent = 'connecting…';
+};
+$('end').onclick = () => {
+  ws.send('end'); proc.disconnect(); stream.getTracks().forEach(t => t.stop());
+  $('end').disabled = true; $('start').disabled = false; $('status').textContent = 'scoring…';
+};
+</script>
+</body>
+</html>

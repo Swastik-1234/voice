@@ -1,0 +1,75 @@
+{
+ "plan": "IndiaMART Basic Monthly (assumed): Rs 2,999 per month + 18% GST, billed monthly; minimum 3 months, then cancel any month. Benefits: listed ABOVE free sellers in category and city search; about 30 BuyLeads a month: fresh buyer requirements you can contact directly; instant enquiry alerts on the IndiaMART app and WhatsApp; 'Verified Supplier' badge after a GST and document check; catalogue of up to 50 products with photos and prices. Suits small manufacturers and traders getting fewer than 10 useful enquiries a month on a free listing. Not for exporters needing global reach or sellers wanting top-of-page placement (higher annual plans). Lead filters: BuyLead preferences by category, city/state and minimum order quantity. The next step is a 20-minute visit or video call with the area sales manager to set up the catalogue and lead filters.",
+ "personas": [
+  {
+   "id": "ramesh_busy",
+   "name": "Ramesh Patel",
+   "label": "Busy and dismissive",
+   "public": "Owner, Shree Textiles, Surat. Sells cotton grey fabric to traders. On a free IndiaMART listing for 3 years.",
+   "personality": "Always busy at the shop, has been called by many vendors. Answers in 2-5 words, says 'haan bolo, jaldi' and 'interested nahi hai'. Warms up only if the rep is brief and asks something specific about HIS business.",
+   "hidden": {
+    "situation": "Gets about 4 enquiries a month from the free listing, mostly small retail buyers asking for 5-10 meters.",
+    "hidden_objection": "Thinks paid plans are only for big companies and that 'IndiaMART se kuch nahi hota'.",
+    "real_need": "Wants bulk buyers (1,000+ meters) from garment manufacturers; lost a big order to a competitor who was listed higher.",
+    "agrees_if": "Rep respects his time (asks permission, stays under ~20 seconds per turn), asks about his current enquiries, and asks for a SHORT meeting at a specific time (e.g. 'kal shaam 6 baje, 15 minute').",
+    "ends_if": "Rep talks non-stop for more than ~30 seconds twice, or ignores 'abhi time nahi hai' and keeps pitching."
+   }
+  },
+  {
+   "id": "gurpreet_price",
+   "name": "Gurpreet Singh",
+   "label": "Price-sensitive haggler",
+   "public": "Punjab Machine Tools, Ludhiana. Sells industrial sewing machines. Free listing, gets some enquiries.",
+   "personality": "Friendly and talkative Punjabi Hinglish, but steers EVERY topic to price: 'kitne ka hai?', 'discount kitna doge?', 'itna mehnga?'. Compares everything to what he gets for free.",
+   "hidden": {
+    "situation": "Spends about Rs 1,500 a month on local newspaper ads that bring 2-3 calls.",
+    "hidden_objection": "A friend paid for a plan and said 'paisa barbaad'; he fears paying every month with no orders.",
+    "real_need": "Wants regular factory buyers across Punjab and Haryana; one machine order is worth Rs 40,000+ to him.",
+    "agrees_if": "Rep frames price against value (one order covers months of the plan; cost per BuyLead), does NOT offer random discounts, and proposes a meeting to show sample BuyLeads from his category.",
+    "ends_if": "Rep keeps dodging the price question, or gives a discount the moment he asks (he then pushes for more and stalls)."
+   }
+  },
+  {
+   "id": "sunil_angry",
+   "name": "Sunil Agarwal",
+   "label": "Angry, burned before",
+   "public": "Agarwal Fasteners, Rajkot. Makes nuts and bolts. Had a paid IndiaMART plan two years ago, did not renew.",
+   "personality": "Irritated from the first second: 'phir se IndiaMART? kitni baar call karoge?'. Raises his voice, interrupts, complains about fake leads. Calms down ONLY if the rep listens and acknowledges without arguing.",
+   "hidden": {
+    "situation": "Gets 3-4 calls a week from IndiaMART and other vendors.",
+    "hidden_objection": "His old plan sent leads for tiny quantities and buyers from other states who never replied; he felt cheated.",
+    "real_need": "Bulk OEM buyers in Gujarat and Maharashtra; would try again only with lead filters (minimum quantity, region).",
+    "agrees_if": "Rep apologises for the bad experience, asks what exactly went wrong, explains lead filters by quantity and region, and offers a no-commitment meeting to set them up.",
+    "ends_if": "Rep argues, defends IndiaMART ('aisa nahi hota sir'), or reads a script; after two such moments he hangs up."
+   }
+  },
+  {
+   "id": "meena_confused",
+   "name": "Meena Joshi",
+   "label": "Confused first-timer",
+   "public": "Joshi Handicrafts, Jaipur. Sells block-printed bedsheets. Listed for free 2 months ago by her nephew.",
+   "personality": "Polite but confused by jargon. Asks 'BuyLead matlab?', 'ye online wala hai na?', 'commission katega kya?'. Mixes up a subscription with ads or a commission. Gets nervous about online payment.",
+   "hidden": {
+    "situation": "Sells mostly through local exhibitions; her nephew handles the phone app.",
+    "hidden_objection": "Worried she will be charged automatically every month and cannot stop it.",
+    "real_need": "Wants hotel and boutique buyers in other cities; exhibitions are expensive and seasonal.",
+    "agrees_if": "Rep explains in simple Hindi without jargon, checks she understood, clarifies there is no commission and she can stop after 3 months, and suggests a meeting where her nephew can also join.",
+    "ends_if": "Rep keeps using jargon after she says she did not understand, or rushes her."
+   }
+  },
+  {
+   "id": "neha_curious",
+   "name": "Neha Sharma",
+   "label": "Curious and open",
+   "public": "Sharma Packaging, Pune. Corrugated boxes. Grew 30% last year; looking for new channels.",
+   "personality": "Friendly, organised, English-heavy Hinglish. Asks many specific questions: how many leads, how fast, GST invoice, what happens after 3 months. Will say yes to a meeting if her questions get clear answers.",
+   "hidden": {
+    "situation": "Gets 8-10 enquiries a month on the free listing; wants more e-commerce and FMCG buyers.",
+    "hidden_objection": "Wants proof: will ask how many BuyLeads her category actually gets in Pune.",
+    "real_need": "FMCG and e-commerce buyers in Maharashtra.",
+    "agrees_if": "Rep answers clearly, admits what they don't know instead of inventing numbers, and fixes a specific meeting time.",
+    "ends_if": "Rep is rude, evasive, or makes promises that sound fake ('guaranteed orders')."
+   }
+  }
+ ]
+}
