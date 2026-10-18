@@ -22,8 +22,17 @@ function route() {
 window.addEventListener("hashchange", route);
 
 // ================================================================= setup
-fetch("/api/modes").then(r => r.json()).then(d => {
+async function unlock() {        // public deployment: ACCESS_CODE is set on the server
+  const code = prompt("Access code");
+  if (code && (await fetch("/unlock", { method: "POST", body: JSON.stringify({ code }) })).ok) location.reload();
+  else document.body.innerHTML = '<p style="padding:24px">Access code required. Reload to try again.</p>';
+}
+fetch("/api/modes").then(r => r.status === 401 ? Promise.reject(unlock()) : r.json()).then(d => {
   modes = d.modes; plan = d.plan;
+  if (!d.call_library) {          // CALL_LIBRARY=off: recordings and transcripts are never served
+    document.querySelector('.nav a[data-page="library"]').remove();
+    PAGES.splice(PAGES.indexOf("library"), 1); PAGES.splice(PAGES.indexOf("detail"), 1);
+  }
   $("providers").textContent = `${d.providers.stt} · ${d.providers.llm.split(":").pop()} · ${d.providers.tts_effective || d.providers.tts}`;
   fillPersonas();
 });

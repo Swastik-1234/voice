@@ -110,6 +110,9 @@ class Settings:
     speculate: bool = os.getenv("SPECULATE", "0") == "1"   # speculative reply drafts (measured: no gain, see session)
 
     calls_dir: Path = field(default_factory=lambda: ROOT / "data" / "calls")
+    # --- public deployment ---
+    access_code: str = os.getenv("ACCESS_CODE", "")             # set -> every page, API and call needs the code
+    call_library: bool = os.getenv("CALL_LIBRARY", "on") == "on"  # off -> recordings/transcripts never served
 
 
 settings = Settings()

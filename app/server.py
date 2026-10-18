@@ -12,7 +12,7 @@ import json
 import logging
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from app.agent.playbooks import catalogue_of_modes, make_playbook
@@ -35,6 +35,36 @@ async def no_stale_frontend(request, call_next):
     resp = await call_next(request)
     if request.url.path == "/" or request.url.path.startswith("/static"):
         resp.headers["Cache-Control"] = "no-cache"
+    return resp
+PRIVATE = ("/api/calls", "/api/leads.csv", "/record", "/api/asr-test")     # recordings, transcripts, voice uploads
+
+
+def _unlocked(cookies) -> bool:
+    import hmac
+    return not settings.access_code or hmac.compare_digest(cookies.get("access", ""), settings.access_code)
+
+
+@app.middleware("http")
+async def guard(request, call_next):
+    """Public deployment: an access code keeps strangers from spending the API credit, and CALL_LIBRARY=off
+    keeps every recording and transcript off the web (the caller still gets their own scorecard over the call)."""
+    path = request.url.path
+    if not settings.call_library and path.startswith(PRIVATE):
+        return Response(status_code=404)
+    if path.startswith(("/api", "/record")) and not _unlocked(request.cookies):
+        return Response(status_code=401)
+    return await call_next(request)
+
+
+@app.post("/unlock")
+async def unlock(req: Request):
+    code = (await req.json()).get("code", "")
+    resp = Response(status_code=204)
+    import hmac
+    if not settings.access_code or not hmac.compare_digest(code, settings.access_code):
+        return Response(status_code=401)
+    resp.set_cookie("access", code, httponly=True, samesite="strict", secure=req.url.scheme == "https",
+                    max_age=30 * 86400)
     return resp
 app.mount("/static", StaticFiles(directory=ROOT / "web"), name="static")
 
@@ -94,7 +124,7 @@ async def index():
 @app.get("/api/modes")
 async def modes():
     from app.agent.knowledge import BASIC_MONTHLY_PLAN
-    return {"modes": catalogue_of_modes(), "plan": BASIC_MONTHLY_PLAN,
+    return {"modes": catalogue_of_modes(), "plan": BASIC_MONTHLY_PLAN, "call_library": settings.call_library,
             "providers": {"stt": settings.stt_provider, "llm": next((x for x in settings.talker.split(",")
                           if PROVIDER_STATUS.get(x) in (None, "ok", "on-device")), settings.talker.split(",")[0]),
                           "tts_effective": {"sarvam": "sarvam bulbul", "cartesia": "cartesia", "local": "kokoro (on-device)"}
@@ -156,6 +186,9 @@ async def post_call(rec: dict, send_json):
 
 @app.websocket("/ws")
 async def ws_call(ws: WebSocket):
+    if not _unlocked(ws.cookies):
+        await ws.close(code=4401)
+        return
     await ws.accept()
     start = json.loads(await ws.receive_text())
     mode, scenario = start.get("mode", "buyer_qualification"), start.get("scenario")

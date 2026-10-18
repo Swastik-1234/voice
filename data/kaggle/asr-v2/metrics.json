@@ -1,0 +1,34 @@
+{
+  "base_model": "openai/whisper-large-v3-turbo",
+  "train_clips": 4712,
+  "real_train_clips": 712,
+  "real_train_hours": 1.93,
+  "test_clips": 150,
+  "base": {
+    "wer": 0.6198,
+    "cer": 0.4565,
+    "quantity_acc": 0.3824,
+    "product_acc": 0.3494,
+    "city_acc": 0.5072,
+    "n": 150
+  },
+  "finetuned": {
+    "wer": 0.0036,
+    "cer": 0.0024,
+    "quantity_acc": 1.0,
+    "product_acc": 1.0,
+    "city_acc": 1.0,
+    "n": 150
+  },
+  "base_real_heldout": {
+    "wer": 0,
+    "cer": 0,
+    "n": 0
+  },
+  "finetuned_real_heldout": {
+    "wer": 0,
+    "cer": 0,
+    "n": 0
+  },
+  "minutes": 83.7
+}

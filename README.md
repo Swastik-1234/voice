@@ -137,6 +137,30 @@ Gym and tools:
 .venv/bin/python scripts/rescore.py <call_id>                         # re-run a call's scorecard
 ```
 
+## Privacy and secrets
+
+* **Keys** live only in `.env` (gitignored); `.env.example` lists every variable. On a host, set them as secrets.
+* **Call recordings, transcripts and voice uploads are never in git** (`data/calls/`, `*.wav`, logs are ignored).
+  They stay on the machine that ran the call. The call library shows them locally; on a public host set
+  `CALL_LIBRARY=off` (the Docker default) and those routes return 404. The trainee still gets their own
+  scorecard at the end of their call.
+* **`ACCESS_CODE`**: when set, the console, the APIs and the call socket all need the code (entered once, kept in an
+  httpOnly cookie). Without it, anyone who finds the URL can spend your Sarvam/Deepgram credit.
+* PII (phone, email, PAN, GSTIN, Aadhaar) is redacted before transcripts are written to disk.
+
+## Deploy
+
+The `Dockerfile` runs the cloud voice path (no GPU needed; models in the image: Silero VAD + the turn detector,
+5 MB). Fine-tuned adapters and the Whisper model are only for on-device mode and are not in the repo.
+
+**Hugging Face Spaces (free, no card):** New Space → SDK *Docker* → push this repo to the Space (or link GitHub)
+→ *Settings → Variables and secrets*: `SARVAM_API_KEY`, `DEEPGRAM_API_KEY`, `GROQ_API_KEY`, `ACCESS_CODE`.
+Free CPU hardware sleeps after ~48 h without visitors and wakes on the next visit (~1 min).
+
+```bash
+docker build -t asha-trainer . && docker run -p 7860:7860 --env-file .env -e ACCESS_CODE=change-me asha-trainer
+```
+
 ## Honest limitations
 * No real call recordings were provided, so the personas come from the brief and common B2B objections; see
   docs/SUBMISSION.md §5. The evaluator needs calibrating against senior trainers before its scores carry weight.

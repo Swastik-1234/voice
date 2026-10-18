@@ -1,13 +1,36 @@
-*.pyc
-*.wav
-.DS_Store
+# secrets: only .env.example is committed
 .env
+.env.*
+!.env.example
+
+# python / OS
 .venv/
 __pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+
+# call recordings, transcripts and anything a real person said: never in git
 data/calls/
 data/recordings/
-models/
+data/asr/real/*.wav
+baseline/calls/
+*.wav
+*.mp3
+*.webm
+*.m4a
+*.flac
+*.ogg
+
+# logs (contain local paths and call activity)
+*.log
+*.status
+
+# large / regenerable artefacts (models are published separately; see README)
+models/*
+!models/silero_vad.onnx
+!models/turn_detector.joblib
 data/turn/
 data/external/
-baseline/calls/
-baseline/server.log
+data/persona_gen/
+docs/UPGRADE_PLAN.md

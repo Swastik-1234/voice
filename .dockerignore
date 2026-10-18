@@ -1,0 +1,16 @@
+.env
+.env.*
+.venv
+.git
+data/calls
+data/recordings
+data/persona_gen
+data/turn
+data/external
+baseline/calls
+models/adapters
+models/asha-*
+models/whisper-*
+**/*.wav
+**/*.log
+**/__pycache__

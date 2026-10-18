@@ -1,0 +1,12 @@
+{
+ "multi": {
+  "cer": 0.228,
+  "en_recall_roman": 0.797,
+  "empty": 1
+ },
+ "hi": {
+  "cer": 0.237,
+  "en_recall_roman": 0.706,
+  "empty": 0
+ }
+}
