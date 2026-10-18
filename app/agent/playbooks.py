@@ -396,6 +396,8 @@ def call_ending_tags(spoken: str, tags: list[str]) -> list[str]:
     ending = [t for t in tags if t in ("END_CALL", "HANDOFF", "MEETING_BOOKED", "FOLLOW_UP")]
     if not ending or ending[0] in ("MEETING_BOOKED", "HANDOFF"):
         return ending
+    if not spoken.strip():
+        return ending                    # the whole reply was the tag: the persona hung up without words
     if spoken.rstrip().endswith("?"):
         return []
     # a hang-up/brush-off must actually sound like one ("जल्दी बोलो।" was tagged END_CALL in simulation)

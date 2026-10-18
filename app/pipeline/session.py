@@ -819,7 +819,17 @@ class CallSession:
         t.add_done_callback(self._state_tasks.discard)
 
     # ------------------------------------------------------------------ reply generation
-    async def _reply(self, hints: str, m: TurnMetrics, t_last_voice: float, spec: dict | None = None):
+    def _repeats_recent(self, phrase: str) -> bool:
+        """The first sentence of a new reply is (nearly) one of our last two replies (a live persona said
+        "फिर से इंडियामार्ट?" six times in a row)."""
+        a = _norm_text(phrase)
+        if len(a) < 6:
+            return False
+        recent = [_norm_text(x["content"]) for x in self.history if x["role"] == "assistant"][-2:]
+        return any(r and fuzz.partial_ratio(a, r) >= 88 for r in recent)
+
+    async def _reply(self, hints: str, m: TurnMetrics, t_last_voice: float, spec: dict | None = None,
+                     retry: bool = False):
         t_commit = time.monotonic()
         # hints go BEFORE the caller's latest words, so the model's last input is always the caller
         # local / fine-tuned students are served in the format they were trained on
@@ -840,12 +850,12 @@ class CallSession:
         self.tts_stream = await self.tts.new_stream(self.pb.voice_id, "hi")
         audio_task = asyncio.create_task(self._pump_audio(self.tts_stream, m, t_last_voice))
         full, buf, first_tok, first_push = "", "", None, None
-        rest, pushed_first, guarded = "", False, None
+        rest, pushed_first, guarded, repeated = "", False, None, False
         sentences, total_chars, capped = 0, 0, False
         ack_stripped = False
         try:
             async for tok in tokens():
-                if guarded or capped:
+                if guarded or capped or repeated:
                     break
                 if first_tok is None:
                     first_tok = time.monotonic()
@@ -896,6 +906,9 @@ class CallSession:
                         if len(rest) < 160 and not capped:
                             continue
                         phrase, rest = rest, ""
+                    if not pushed_first and not retry and self._repeats_recent(phrase):
+                        repeated = True                       # nothing spoken yet: regenerate once, differently
+                        break
                     pushed_first = True
                     safe = self._guard(phrase)
                     if safe:
@@ -909,6 +922,13 @@ class CallSession:
                         break
             if spec:
                 spec["task"].cancel()               # capped/guarded: stop generating the rest of the draft
+            if repeated:
+                await self.tts_stream.cancel()
+                audio_task.cancel()
+                await self._event("repeat_regenerated")
+                return await self._reply(hints + "\nYou were about to repeat what you JUST said. Say something "
+                                         "different that moves the conversation (react to what they said, or a new "
+                                         "point), in a few words.", m, t_last_voice, retry=True)
             buf = MARKDOWN.sub("", TAG_RE.sub("", buf)).strip()
             if NARRATION.match(buf):
                 buf = ""

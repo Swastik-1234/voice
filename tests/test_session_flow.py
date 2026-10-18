@@ -76,3 +76,19 @@ def test_per_playbook_plan_overrides():
     assert s.tt.soft_pause_min_speech_ms == 350 and s.silence_timeout_s == 14 and s.max_call_s == 900
     assert b.tt.soft_pause_min_speech_ms == 300 and b.silence_timeout_s == 9
     assert s.config_variant != b.config_variant
+
+
+def test_repeated_reply_is_regenerated():
+    async def run():
+        replies = iter(["फिर से इंडियामार्ट? क्या बात है?", "अच्छा, जल्दी बोलो, क्या फायदा है मेरा?"])
+        s, sent = make("trainer", "sunil_angry", FakeLLM(fn=lambda m: next(replies)))
+        s.state = "listening"
+        s.history.append({"role": "assistant", "content": "फिर से इंडियामार्ट? क्या बात है?"})
+        await say(s, "हां sir")
+        assert "जल्दी बोलो" in spoken(sent)[-1]
+    asyncio.run(run())
+
+
+def test_tag_only_reply_ends_the_call():
+    from app.agent.playbooks import call_ending_tags
+    assert call_ending_tags("", ["END_CALL"]) == ["END_CALL"]
