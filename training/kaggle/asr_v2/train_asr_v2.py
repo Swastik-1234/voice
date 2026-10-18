@@ -157,13 +157,9 @@ def real_clips(shard: int, limit: int) -> list[tuple[np.ndarray, str]]:
     rng.shuffle(tab)
     for r in tab:
         q = str(r.get("quality") or "")
-        dur = float(r.get("duration") or 0)
         text = re.sub(r"\s+", " ", (r.get("text") or "").replace("<hi-en>", "")).strip()
         if not text or len(text) > 220:
             why["empty"] += 1
-            continue
-        if not (1.0 <= dur <= 12.0):
-            why["duration"] += 1
             continue
         if q and not q.replace(".0", "").isdigit():  # MOS-scored rows come from TTS corpora: not real people
             why["tts_mos"] += 1
@@ -172,11 +168,17 @@ def real_clips(shard: int, limit: int) -> list[tuple[np.ndarray, str]]:
             a, sr = sf.read(io.BytesIO(r["audio"]["bytes"]), dtype="float32")
             if a.ndim > 1:
                 a = a.mean(1)
-            if sr != SR:
-                a = librosa.resample(a, orig_sr=sr, target_sr=SR)
         except Exception:
             why["decode"] += 1
             continue
+        # duration from the audio itself: the `duration` field is only reliable in some source corpora (a full run
+        # rejected 15 of 16 shards on it)
+        dur = len(a) / sr
+        if not (1.0 <= dur <= 12.0):
+            why["duration"] += 1
+            continue
+        if sr != SR:
+            a = librosa.resample(a, orig_sr=sr, target_sr=SR)
         out.append((a.astype(np.float32), text))
         srcs[q] = srcs.get(q, 0) + 1
         if len(out) >= limit:

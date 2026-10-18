@@ -9,30 +9,46 @@ Filtering (rules, outcome consistency) and SFT/DPO building happen locally, so t
 import glob, json, os, re, subprocess, sys, time
 
 QUICK = os.environ.get("QUICK", "0") == "1"
+# vLLM in an ISOLATED venv: installing it into the image replaced the image's PyTorch and broke imports; plain
+# transformers was ~10 min per dialogue turn for 16 dialogues on T4s (82 min for 7 turns, then OOM). Re-exec this
+# script inside a venv that has its own torch + vLLM.
+if not os.environ.get("IN_VENV"):
+    venv = "/tmp/vllm-venv"
+    subprocess.run([sys.executable, "-m", "venv", venv], check=True)
+    r = subprocess.run([f"{venv}/bin/pip", "install", "-q", "vllm"], capture_output=True, text=True)
+    print("venv vllm install rc", r.returncode, r.stderr[-1500:], flush=True)
+    if r.returncode == 0:
+        env = dict(os.environ, IN_VENV="1")
+        os.execve(f"{venv}/bin/python", [f"{venv}/bin/python", os.path.abspath(sys.argv[0])], env)
+    print("falling back to the image's python", flush=True)
 import torch  # noqa: E402
 
 BACKEND = None
-try:     # vLLM (fast, batched) if it installs and runs on these GPUs; else plain transformers (slow but reliable)
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "vllm"], check=True)
-    from vllm import LLM, SamplingParams  # noqa: E402
-    BACKEND = "vllm"
-except Exception as e:
-    print("vLLM unavailable:", repr(e)[:300], flush=True)
+if os.environ.get("IN_VENV"):
+    try:
+        from vllm import LLM, SamplingParams  # noqa: E402
+        BACKEND = "vllm"
+    except Exception as e:
+        print("vllm import failed in venv:", repr(e)[:800], flush=True)
 
 t0 = time.time()
 spec_path = glob.glob("/kaggle/input/**/specs.jsonl", recursive=True)[0]
 specs = [json.loads(l) for l in open(spec_path)][: 16 if QUICK else None]
 print("specs:", len(specs), "| gpus:", torch.cuda.device_count(), flush=True)
 if BACKEND == "vllm":
-    try:
-        llm = LLM("Qwen/Qwen3-14B-AWQ", quantization="awq", dtype="half", tensor_parallel_size=torch.cuda.device_count(),
-                  max_model_len=6144, gpu_memory_utilization=0.92, enable_prefix_caching=True, seed=0)
-        PERSONA = SamplingParams(temperature=0.7, top_p=0.9, max_tokens=140)
-        TRAINEE = SamplingParams(temperature=0.8, top_p=0.95, max_tokens=140)
-        TEACHER = "Qwen3-14B-AWQ (vLLM)"
-    except Exception as e:
-        print("vLLM failed to start:", repr(e)[:500], flush=True)
-        BACKEND = None
+    llm = None
+    for name, tp in (("Qwen/Qwen3-14B-AWQ", torch.cuda.device_count()), ("Qwen/Qwen3-8B-AWQ", 1)):
+        try:
+            llm = LLM(name, quantization="awq", dtype="half", tensor_parallel_size=tp, max_model_len=6144,
+                      gpu_memory_utilization=0.90, enable_prefix_caching=True, seed=0)
+            TEACHER = f"{name.split('/')[-1]} (vLLM, tp={tp})"
+            break
+        except Exception as e:
+            print(f"vLLM failed with {name} tp={tp}:", repr(e)[-1200:], flush=True)
+    if llm is None:
+        raise SystemExit("vLLM could not start on these GPUs")
+    PERSONA = SamplingParams(temperature=0.7, top_p=0.9, max_tokens=140)
+    TRAINEE = SamplingParams(temperature=0.8, top_p=0.95, max_tokens=140)
 if BACKEND is None:
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", "bitsandbytes", "accelerate"], check=True)
     from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: E402
