@@ -9,19 +9,41 @@ Filtering (rules, outcome consistency) and SFT/DPO building happen locally, so t
 import glob, json, os, re, subprocess, sys, time
 
 QUICK = os.environ.get("QUICK", "0") == "1"
-subprocess.run([sys.executable, "-m", "pip", "install", "-q", "vllm==0.8.5"], check=True)
-os.environ["VLLM_USE_V1"] = "0"                 # T4 (sm75) is not supported by the V1 engine
 import torch  # noqa: E402
-from vllm import LLM, SamplingParams  # noqa: E402
+
+BACKEND = None
+try:     # vLLM (fast, batched) if it installs and runs on these GPUs; else plain transformers (slow but reliable)
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "vllm"], check=True)
+    from vllm import LLM, SamplingParams  # noqa: E402
+    BACKEND = "vllm"
+except Exception as e:
+    print("vLLM unavailable:", repr(e)[:300], flush=True)
 
 t0 = time.time()
 spec_path = glob.glob("/kaggle/input/**/specs.jsonl", recursive=True)[0]
 specs = [json.loads(l) for l in open(spec_path)][: 16 if QUICK else None]
 print("specs:", len(specs), "| gpus:", torch.cuda.device_count(), flush=True)
-llm = LLM("Qwen/Qwen3-14B-AWQ", quantization="awq", dtype="half", tensor_parallel_size=torch.cuda.device_count(),
-          max_model_len=6144, gpu_memory_utilization=0.92, enable_prefix_caching=True, seed=0)
-PERSONA = SamplingParams(temperature=0.7, top_p=0.9, max_tokens=140)
-TRAINEE = SamplingParams(temperature=0.8, top_p=0.95, max_tokens=140)
+if BACKEND == "vllm":
+    try:
+        llm = LLM("Qwen/Qwen3-14B-AWQ", quantization="awq", dtype="half", tensor_parallel_size=torch.cuda.device_count(),
+                  max_model_len=6144, gpu_memory_utilization=0.92, enable_prefix_caching=True, seed=0)
+        PERSONA = SamplingParams(temperature=0.7, top_p=0.9, max_tokens=140)
+        TRAINEE = SamplingParams(temperature=0.8, top_p=0.95, max_tokens=140)
+        TEACHER = "Qwen3-14B-AWQ (vLLM)"
+    except Exception as e:
+        print("vLLM failed to start:", repr(e)[:500], flush=True)
+        BACKEND = None
+if BACKEND is None:
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "bitsandbytes", "accelerate"], check=True)
+    from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: E402
+    MODEL = "unsloth/Qwen3-8B-bnb-4bit"
+    tok = AutoTokenizer.from_pretrained(MODEL)
+    tok.padding_side = "left"
+    hf = AutoModelForCausalLM.from_pretrained(MODEL, device_map="auto", torch_dtype=torch.float16)
+    PERSONA, TRAINEE = {"temperature": 0.7, "top_p": 0.9}, {"temperature": 0.8, "top_p": 0.95}
+    TEACHER = "Qwen3-8B-bnb-4bit (transformers)"
+    BACKEND = "hf"
+print("teacher:", TEACHER, flush=True)
 TAG = re.compile(r"\[\[([A-Z_]+)\]\]")
 THINK = re.compile(r"<think>.*?</think>", re.S)
 HINT_PREFIX_TURN = "\n\n[CALLER]: "
@@ -32,8 +54,18 @@ def clean(s):
 
 
 def chat(convs, sp):
-    outs = llm.chat(convs, sp, chat_template_kwargs={"enable_thinking": False}, use_tqdm=False)
-    return [clean(o.outputs[0].text) for o in outs]
+    if BACKEND == "vllm":
+        outs = llm.chat(convs, sp, chat_template_kwargs={"enable_thinking": False}, use_tqdm=False)
+        return [clean(o.outputs[0].text) for o in outs]
+    res = []
+    for i in range(0, len(convs), 12):                      # small batches: the KV cache must fit a T4
+        texts = [tok.apply_chat_template(c, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+                 for c in convs[i:i + 12]]
+        enc = tok(texts, return_tensors="pt", padding=True).to(hf.device)
+        with torch.no_grad():
+            out = hf.generate(**enc, max_new_tokens=140, do_sample=True, pad_token_id=tok.eos_token_id, **sp)
+        res += [clean(tok.decode(o[enc.input_ids.shape[1]:], skip_special_tokens=True)) for o in out]
+    return res
 
 
 dialogs = [{"spec": s, "turns": [{"role": "assistant", "content": s["opening"]}], "persona_raw": [], "done": False,
@@ -78,7 +110,7 @@ for step in range(MAX_TRAINEE_TURNS):
 with open("/kaggle/working/dialogues.jsonl", "w") as f:
     for d in dialogs:
         s = d["spec"]
-        f.write(json.dumps({"id": s["id"], "archetype": s["archetype"], "level": s["level"], "turns": d["turns"],
+        f.write(json.dumps({"id": s["id"], "teacher": TEACHER, "archetype": s["archetype"], "level": s["level"], "turns": d["turns"],
                             "outcome": d["outcome"], "persona_raw": d["persona_raw"]}, ensure_ascii=False) + "\n")
 from collections import Counter  # noqa: E402
 print("outcomes by level:", {lv: Counter(d["outcome"] for d in dialogs if d["spec"]["level"] == lv) for lv in ("expert", "strong", "weak")})

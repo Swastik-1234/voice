@@ -139,7 +139,7 @@ import pyarrow.parquet as pq  # noqa: E402
 
 HF = "https://huggingface.co/datasets/agarwalayushi/hinglish/resolve/main/data/train-{:05d}-of-00816.parquet"
 TRAIN_SHARDS = [2] if QUICK else [0, 51, 102, 153, 204, 255, 306, 357, 459, 510, 561, 612, 663, 714, 765, 815]
-TEST_SHARD = 408                                     # never trained on: real-speaker generalisation
+TEST_SHARDS = [408, 400, 300, 600, 700, 100, 200, 500]   # never trained on: real-speaker generalisation
 PER_SHARD = 60 if QUICK else 850
 
 
@@ -152,16 +152,21 @@ def real_clips(shard: int, limit: int) -> list[tuple[np.ndarray, str]]:
         except Exception as e:
             print("download retry", shard, e)
             time.sleep(5)
-    out, srcs = [], {}
+    out, srcs, why = [], {}, {"empty": 0, "duration": 0, "tts_mos": 0, "decode": 0}
     tab = pq.read_table(path).to_pylist()
     rng.shuffle(tab)
     for r in tab:
         q = str(r.get("quality") or "")
         dur = float(r.get("duration") or 0)
         text = re.sub(r"\s+", " ", (r.get("text") or "").replace("<hi-en>", "")).strip()
-        if not text or not (1.0 <= dur <= 12.0) or len(text) > 220:
+        if not text or len(text) > 220:
+            why["empty"] += 1
             continue
-        if q and not q.isdigit():                    # MOS-scored rows come from TTS corpora: not real people
+        if not (1.0 <= dur <= 12.0):
+            why["duration"] += 1
+            continue
+        if q and not q.replace(".0", "").isdigit():  # MOS-scored rows come from TTS corpora: not real people
+            why["tts_mos"] += 1
             continue
         try:
             a, sr = sf.read(io.BytesIO(r["audio"]["bytes"]), dtype="float32")
@@ -170,18 +175,23 @@ def real_clips(shard: int, limit: int) -> list[tuple[np.ndarray, str]]:
             if sr != SR:
                 a = librosa.resample(a, orig_sr=sr, target_sr=SR)
         except Exception:
+            why["decode"] += 1
             continue
         out.append((a.astype(np.float32), text))
         srcs[q] = srcs.get(q, 0) + 1
         if len(out) >= limit:
             break
     os.remove(path)
-    print(f"shard {shard}: {len(out)} clips, quality field counts {srcs}  {time.time() - t0:.0f}s", flush=True)
+    print(f"shard {shard}: {len(out)} clips, quality {srcs}, rejected {why}  {time.time() - t0:.0f}s", flush=True)
     return out
 
 
 real_train = [c for s in TRAIN_SHARDS for c in real_clips(s, PER_SHARD)]
-real_test = real_clips(TEST_SHARD, 40 if QUICK else 300)
+real_test = []
+for s in TEST_SHARDS:                                # some shards are TTS corpora or long clips: keep looking
+    real_test += real_clips(s, (40 if QUICK else 300) - len(real_test))
+    if len(real_test) >= (40 if QUICK else 300):
+        break
 print("real speech:", len(real_train), "train clips,", round(sum(len(a) for a, _ in real_train) / SR / 3600, 1), "h |",
       len(real_test), "held-out test clips")
 train_audio = real_train + train_audio * 2          # domain clips oversampled x2
