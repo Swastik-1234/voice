@@ -403,6 +403,21 @@ derived phrase bank flagged); generated training data from real calls git-ignore
 
 ---
 
+
+### 16a. Before real phone calls (checklist)
+1. **Transport**: an Exotel Voicebot adapter behind `on_audio` / `send_audio` (16 kHz 16-bit PCM in; outbound
+   chunks in multiples of 320 bytes, at least 3,200; interrupt with `clear`, track playback with `mark` events),
+   with the same fallback/circuit-breaker pattern as `ChainLLM` across operators.
+2. **Outbound etiquette**: hold `pb.opening` until the callee says hello or ~1.5 s of silence passes.
+3. **Operator announcements** ("switched off / not reachable"): log the first ~8 s of the first ~200 test calls,
+   build the match list from that real data, end those calls early.
+4. **Audio**: Python 3.13 has no `audioop`; use `soxr` streaming resampling and numpy (or `audioop-lts`) for μ-law.
+5. **Re-tune on narrowband audio**: the rescue loudness floor (`settings.tt.rescue_floor_rms`) and the
+   loudness ratios; re-run `training/asr/eval_real.py` on phone clips; retrain the turn detector with phone
+   transcripts before trusting its 200 ms fast path.
+6. **Compliance**: enforce `within_calling_window()` in the dialer; key any per-buyer memory by
+   `sha256(phone + salt)`; everything stored goes through `redact_record`.
+
 ## 17. Known limitations
 No real IndiaMART recordings (personas and rubric not yet calibrated on real suppliers); evaluator needs agreement
 study with senior trainers (±8 points run-to-run, model-dependent); persona outcomes vary between runs; ~1.2–1.4 s

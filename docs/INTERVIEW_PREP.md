@@ -14,6 +14,17 @@ crediting questions the trainee never asked. Under it is a voice pipeline I own 
 the things that make practice feel fake: one-word answers being dropped, slow replies, being cut off mid-pitch."
 
 ## Trainer-specific questions
+
+**Q: How does this compare with Vapi, SquadStack or Maya?**
+Different axes. On *product readiness* (turn-taking, barge-in, call control, failover) this matches what Vapi
+exposes: I benchmarked our settings against Vapi's documented defaults and copied the one gap (phrase-based
+interruption). Their moats are elsewhere: Maya Research *builds* speech models (pretraining on large speech data),
+SquadStack's edge is data (they report training on 600M+ minutes of real, outcome-labelled Indian sales calls; my
+Whisper fine-tune used ~2,000 synthetic clips plus a few thousand real ones), and Vapi/Retell are infrastructure
+(thousands of concurrent calls, integrations, SLAs). The realistic goal is not "be Vapi" but "beat a general platform
+configured for this vertical, on my own benchmark" - and `scripts/benchmark_call_audio.py` scores a Vapi recording
+the same way it scores ours. The one lever that moves toward the frontier is real call data: once this runs on phone
+lines, every call improves the ASR, the turn detector and the gym at once.
 **Q: Why five personas, and why these?** The brief names curious, dismissive, angry, defensive, price-sensitive and
 confused. I covered five distinct reactions with different winning moves: brevity (Ramesh), value framing (Gurpreet),
 apology and listening (Sunil), simplicity (Meena), precise answers (Neha). That way each one teaches something different.
