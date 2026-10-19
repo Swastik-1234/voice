@@ -1,16 +1,68 @@
 # AI role-play trainer for sales executives (voice, Hinglish)
 
-A new sales executive phones an AI that plays a **supplier** (busy, angry, price-sensitive, confused or curious),
-pitches a basic monthly subscription plan, and tries to get a **meeting**. When the call ends they get a **score out of
-100 with evidence-backed feedback**: their own words quoted at each moment, what to say instead, what the supplier
-was hiding, and whether they uncovered it.
+A new sales executive **phones an AI that plays a supplier** (busy, angry, price-sensitive, confused or curious),
+pitches a basic monthly subscription plan, and tries to get a **meeting**. When the call ends they get a
+**score out of 100 with evidence-backed feedback**: their own words quoted at each moment, what to say instead,
+what the supplier was hiding, and whether they uncovered it.
 
-Built for the IndiaMART "AI Role-Play Trainer for Sales Executives" brief. Submission documents:
-[docs/SUBMISSION.md](docs/SUBMISSION.md) (platform, metrics, assumptions, results) and
-[docs/PROMPTS.md](docs/PROMPTS.md) (every prompt in full, with change notes).
+Built for the IndiaMART "AI Role-Play Trainer for Sales Executives" brief.
+**Read first:** [docs/SUBMISSION.md](docs/SUBMISSION.md) (platform, metrics, assumptions, results) ·
+[docs/PROMPTS.md](docs/PROMPTS.md) (every prompt in full, with change notes) ·
+[docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md) (end-to-end architecture).
 
-The same voice engine also runs two **AI-agent demos** (the AI as the caller), which is where the speech stack, the
-simulation gym and the fine-tuning work started. See [docs/RESEARCH.md](docs/RESEARCH.md).
+## Quick start
+
+```bash
+python -m venv .venv && .venv/bin/pip install -r requirements.txt
+cp .env.example .env          # fill SARVAM_API_KEY, DEEPGRAM_API_KEY, GROQ_API_KEY
+.venv/bin/uvicorn app.server:app --port 8765
+```
+Open **http://localhost:8765** in Chrome (headphones help), pick a supplier, press call, and pitch in Hindi/Hinglish.
+Or with Docker: `docker build -t asha-trainer . && docker run -p 7860:7860 --env-file .env asha-trainer`.
+
+## Results at a glance
+
+| What | Measured |
+|---|---|
+| Reply speed (you stop talking → supplier speaks) | **~1.2 s** median voice-to-voice |
+| You interrupt → supplier stops | **0.3-0.8 s** (two-stage barge-in: soft pause, then yield or resume) |
+| "Has the trainee finished?" (trained Hinglish turn detector) | **91.4%** accuracy vs 87.8% for rules ([RESULTS §13](docs/RESULTS.md)) |
+| Does the score separate good from bad pitching? (simulated trainees, every persona) | expert **6/10 meetings, mean 58** · weak **0/10, mean 18** |
+| Quantities heard correctly on a simulated 8 kHz phone line | our fine-tuned Whisper **88%** vs Deepgram 48% ([RESULTS §15](docs/RESULTS.md)) |
+| Automated tests | 20 (turn-taking, guards, entity matching, full call flow with fake providers) |
+
+## Why not just wrap the Sarvam API?
+
+[baseline/](baseline) is the same practice call built the "wrapper" way: Sarvam STT with its own VAD →
+sarvam-105b with one system prompt → Bulbul TTS, same persona briefs, nothing else
+(`.venv/bin/uvicorn baseline.server:app --port 8770`). First scripted comparison, same supplier:
+
+| | Plain Sarvam wrapper | This project |
+|---|---|---|
+| Reply speed | 4-10 s (median 7.3 s; replies queue up) | ~1.2 s, streamed phrase by phrase |
+| Reply length | 450-770 characters (about a minute of speech) | capped at a phone-sized turn (~110 characters) |
+| You talk while it speaks | it finishes, then answers your old words in order | stops in 0.3-0.8 s and answers what you just said |
+| Hidden persona facts | volunteered in the first reply | revealed only when the trainee asks the right things |
+| Scoring | one free-text LLM opinion | weighted rubric computed in code, quoted evidence checked against the transcript |
+
+What makes the difference: a trained end-of-turn detector and turn budgets, Silero VAD with barge-in,
+per-turn hints and guards (length, quantity grounding, invented prices, hang-up/abuse/speed requests), a persona
+state machine with mood and hidden information, LLM fallback chains with circuit breakers, and the fine-tuning
+work below (SFT + DPO for an on-device model, LoRA-tuned Whisper for Hinglish quantities).
+
+## Repository map
+
+| Path | What's there |
+|---|---|
+| [app/](app) | FastAPI server, call orchestrator ([app/pipeline/session.py](app/pipeline/session.py)), personas and prompts ([app/agent/](app/agent)), scorecard ([app/analysis/](app/analysis)), vendor adapters ([app/providers/](app/providers)) |
+| [web/](web) | The console (single page, no build step) |
+| [gym/](gym) | Simulation: synthetic buyers/trainees, ASR noise channel, trainer validation |
+| [training/](training) | Data building, SFT, DPO, Whisper LoRA, turn detector, Kaggle job runner |
+| [scripts/](scripts) | Voice simulations, benchmarks (incl. `benchmark_call_audio.py` for any stereo call recording), rescoring |
+| [baseline/](baseline) | The plain-Sarvam comparison app |
+| [tests/](tests) | `.venv/bin/python -m pytest -q` |
+| [docs/](docs) | Submission, prompts, system design, results, demo script |
+| `data/` | Training sets, evaluation outputs. Call recordings are **never** committed (see Privacy) |
 
 ## What it does
 
@@ -20,16 +72,15 @@ simulation gym and the fine-tuning work started. See [docs/RESEARCH.md](docs/RES
 | 📦 AI agent: buyer call | IndiaMART caller qualifying an enquiry | Buyer | Structured lead with read-back confirmation and WhatsApp/human handoff |
 | 💼 AI agent: seller pitch | IndiaMART sales consultant | Seller | A model pitch to listen to |
 
-**How the trainer is validated:** `python -m gym.trainer_sim --reps 2` runs simulated **expert** and **weak** trainees
-against every persona with the production prompts and evaluator. Latest: expert 6/10 meetings, mean 58; weak 0/10,
-mean 18 (shown on the Quality page).
+The two AI-agent modes are where the speech stack, the simulation gym and the fine-tuning started; see
+[docs/RESEARCH.md](docs/RESEARCH.md).
 
 **Console** (http://localhost:8765):
 
 | Page | What it shows |
 |---|---|
 | Practice call | Pick a supplier and call; brief + plan cheat-sheet, live supplier mood and checklist, per-turn latency; scorecard after the call |
-| Call library | Every call with its recording, PII-redacted transcript and scorecard |
+| Call library | Every call with its recording, PII-redacted transcript and scorecard (local only; hidden on a public host) |
 | Analytics | Calls, scores, latency |
 | Quality | Trainer validation (expert vs weak per persona) and the AI agent's measured performance |
 | Control tower | Provider health, fallback chains, turn-taking parameters, compliance policy |
@@ -45,9 +96,9 @@ Aadhaar) is redacted before anything is written to disk.
 Browser mic (WebRTC echo cancellation) ──16 kHz PCM──► FastAPI WebSocket ──► CallSession (orchestrator)
                                                                      │
       ┌──────────────────────────────────────────────────────────────┼──────────────────────────────┐
-      │ Silero VAD (32 ms frames) ─► near-field gate ─► barge-in     │ Streaming STT (Deepgram       │
-      │ endpointing = VAD silence OR transcript stable, budget        │  nova-3 multi / local         │
-      │ depends on WHAT was said ("aur…", "500…" → wait longer)       │  MLX-Whisper) + reconnect     │
+      │ Silero VAD ─► near-field gate ─► 2-stage barge-in            │ Streaming STT (Deepgram       │
+      │ endpointing = trained turn detector + silence budget that    │  nova-3 Hindi / local         │
+      │ depends on WHAT was said ("aur…", "500…" → wait longer)      │  MLX-Whisper) + reconnect     │
       └──────────────────────────────────────────────────────────────┼──────────────────────────────┘
                                                                      ▼
    per-turn hints (local, ~1 ms): catalogue match · quantity parser · confusable warning · CONFLICT lock
@@ -115,13 +166,13 @@ Results, including a failed SFT run and how it was caught: [docs/RESULTS.md](doc
 ## Run it
 
 ```bash
-python -m venv .venv && .venv/bin/pip install -r requirements.txt && ./scripts/download_models.sh
-cp .env.example .env    # DEEPGRAM_API_KEY, CARTESIA_API_KEY, SARVAM_API_KEY, GROQ_API_KEY
+python -m venv .venv && .venv/bin/pip install -r requirements.txt
+cp .env.example .env    # SARVAM_API_KEY, DEEPGRAM_API_KEY, GROQ_API_KEY (CARTESIA_API_KEY optional)
 .venv/bin/uvicorn app.server:app --port 8765        # open http://localhost:8765 (Chrome, headphones)
 ```
 Or start everything (cloud :8765, on-device :8766, local LLM :8081, local TTS :8082): `scripts/start_all.sh`
 
-Offline (Apple Silicon, no API keys):
+Offline (Apple Silicon, no API keys; needs the fine-tuned models, which are not in the repo):
 ```bash
 .venv/bin/python -m app.local_llm_server --port 8081 &
 PROFILE=offline .venv/bin/uvicorn app.server:app --port 8765
