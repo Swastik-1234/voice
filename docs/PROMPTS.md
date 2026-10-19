@@ -22,6 +22,12 @@ persona-specific parts are filled from `TRAINER_PERSONAS` in `app/agent/playbook
 8. *Script and vocabulary for the voice*: the Indian voice (Sarvam Bulbul) needs Devanagari with digits (Roman text was
    read with an English accent), and Devanagari pulls LLMs into formal Hindi ("क्षमा कीजिए"), so the prompt asks for
    everyday spoken words and a normaliser swaps the usual offenders.
+9. *No loops*: in a live call the angry persona repeated the same complaint three turns running. A reply that
+   nearly matches one of the last two is regenerated once with a private "say something different" hint.
+10. *Wrap-up hint*: 60 s before the call's time limit the persona is told privately to move to a natural close,
+   so long calls end like real ones instead of being cut off.
+11. *Brush-off, then silence = hang up*: after "फालतू कॉल मत करो" a silent trainee got "हेलो? सुनाई दे रहा है?",
+   which no annoyed supplier says. After a brush-off, silence now ends the call ("ठीक है, फ़ोन रखता हूँ।").
 
 **Feedback evaluator prompt**
 1. *v1* had generic sales criteria (including "payment link") and let the LLM pick the overall score. v2 uses six
@@ -39,6 +45,9 @@ persona-specific parts are filled from `TRAINER_PERSONAS` in `app/agent/playbook
    lines are now labelled by role, quotes are verified in code, and misattributed criteria are re-scored once.
 8. *Shorter quotes, bigger budget*: long Devanagari quotes used up the output budget and the scorecard came back with
    scores but no summary or advice. Quotes are capped at 12 words and comments at one sentence.
+9. *Separate "did you uncover it?" check*: the reveal card said "missed" for facts the supplier had in fact said
+   while venting. A small focused prompt (below) now labels each hidden fact as uncovered by the trainee's
+   questions, volunteered by the supplier, or missed.
 
 
 ## 1. Supplier persona prompts (the AI on the call)
@@ -370,6 +379,14 @@ Give at most 3 improvements, the most important first, each anchored to a moment
 ```
 
 User message: `Final structured state: <mood/outcome JSON>` followed by the timestamped transcript.
+
+### Hidden-fact check (after the evaluator)
+
+```text
+You check a sales practice call. For each FACT, decide whether the SUPPLIER expressed it at any point (any wording or language counts, including Hindi), and if so whether the TRAINEE line right before was a question that invited it (about their business, enquiries, past experience or worries). Return JSON {"hidden_objection": {"said": bool, "asked": bool}, "real_need": {"said": bool, "asked": bool}}.
+```
+
+User message: the two hidden facts, then the call as TRAINEE/SUPPLIER pairs.
 
 ## 5. Simulated trainees (used only to test the personas and the evaluator)
 

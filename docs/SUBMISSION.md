@@ -61,7 +61,7 @@ vendor models behind swappable interfaces.
 | Speech-to-text | Deepgram nova-3, **Hindi mode**, streaming, domain keyterms | Measured on our clips: in "multi" (auto-language) mode it returned **nothing** for a lone "हां" (0/3) and heard बीस as "This"; Hindi mode got 6/6, and quantity accuracy went 76% → 85% on 150 Hinglish test clips | Whisper (great offline, our fine-tune hits 84-88% on real voice, but ~2 s per clip on a laptop); Deepgram multi |
 | Persona LLM | Sarvam-105b (conversations) | Best Hinglish in our bench (gender agreement, natural phrasing), first token 0.2-0.4 s, Indian data residency | Groq Qwen/gpt-oss: fast and cheap but the free tier ran out mid-call (8k tokens/min, 200k/day), weaker Hinglish. Kept as automatic fallbacks |
 | Voice | Sarvam Bulbul v3, a different speaker per persona | Native Indian voices; ~0.5 s to first audio; reads Devanagari + digits correctly | Cartesia (good, but needs Roman Hinglish and ran out of credit); Kokoro on-device (free, offline, but non-Indian accent: users noticed immediately) |
-| Turn-taking | Silero VAD + transcript stability + **our trained end-of-turn model** | Callers answer in one word; a fixed silence timer either cuts people off or feels slow. Our model (94.8% on held-out dialogues vs 48% for a rule) lets the agent reply 200 ms after a clear answer and wait on "मुझे 500…" | Vendor endpointing only |
+| Turn-taking | Silero VAD + transcript stability + **our trained end-of-turn model** | Callers answer in one word; a fixed silence timer either cuts people off or feels slow. Our model (91.4% on a hard held-out set of colloquial Hinglish turns, vs 87.8% for the previous version) lets the agent reply 200 ms after a clear answer and wait on "मुझे 500…" | Vendor endpointing only |
 | Evaluator | Sarvam-105b, reasoning off | ~6 s per scorecard; reasoning on timed out at 153 s | — |
 
 **Why not a no-code voice platform (Vapi, Retell, Bland, ElevenLabs Agents)?** They are faster to stand up, and for a
@@ -73,6 +73,36 @@ first demo that's a fair choice. But every failure we hit came from a layer thos
 
 Owning the pipeline let us measure and fix each one (replaying real call audio through it: `scripts/replay_call.py`).
 It also makes the persona's mood, hidden state and outcome tags first-class instead of prompt hacks.
+
+**Measured against a plain Sarvam "wrapper".** [baseline/](../baseline) builds the same practice call the
+shortest way: Sarvam's streaming STT with its own voice detection, sarvam-105b with one system prompt, Bulbul REST
+TTS, the same persona briefs, nothing else. Same supplier (Sunil), same trainee lines:
+
+| | Plain Sarvam wrapper | This build |
+|---|---|---|
+| Reply speed | 4-10 s, median 7.3 s (whole reply generated, then spoken; replies queue up) | ~1.2 s, streamed phrase by phrase |
+| Reply length | 450-770 characters, about a minute of speech | capped at a phone-sized turn |
+| Trainee talks over the supplier | it finishes, then answers the old words in order | stops in 0.3-0.8 s, answers what was just said |
+| Hidden objection and real need | volunteered in the first reply | revealed only when the trainee asks the right things |
+| Feedback | one free-text opinion | weighted rubric computed in code, quotes checked against the transcript |
+
+(Scripted comparison with recorded trainee lines; live A/B calls to follow.) It also needed one fix to work at all:
+sarvam-105b's default thinking mode returned empty replies.
+
+**Which trained models the cloud version uses.** Only one: the **Hinglish end-of-turn detector**, which is what lets
+the supplier answer 200 ms after a clear "हां" and wait on "मुझे 500…". Everything else in the cloud path is a vendor
+model tuned by configuration and by the code around it (prompts, persona state, guards, turn budgets, voice
+trimming). The other training work serves the on-device path and phone calls, and is not needed for this prototype:
+
+| Trained | Gain | Used in |
+|---|---|---|
+| End-of-turn detector (Hinglish text classifier) | 91.4% vs 87.8% | **Cloud and on-device** |
+| Whisper large-v3-turbo + LoRA (Hinglish B2B speech) | quantities on real voice 12% → 88%; holds 88% on a simulated phone line where Deepgram drops to 48% | On-device; the future phone-line agent |
+| Qwen3-4B + SFT, then DPO | lead qualification 40% → 70% vs the base model | On-device agent (no API cost, works offline) |
+
+Where fine-tuning would pay off next in the cloud: (1) once senior trainers have scored 50-100 real calls, train the
+evaluator on their scores; the score *is* the product, and today it varies ±8-10 points between evaluator runs;
+(2) at scale, an open 8-14B model with our SFT/DPO adapters on a rented GPU, to cut per-call cost and vendor lock-in.
 
 **Trade-offs**
 
@@ -134,12 +164,17 @@ an area sales manager is the right first-call goal; IndiaMART can supply real pl
   - English sales jargon in Hindi mode can be misheard ("Scheduled" → "सुबोध"); domain keyterms fix the common ones.
   - Background noise and speakerphone echo can still trigger false interruptions.
   - Replies take ~1.2-1.5 s, slower than a human (~0.5 s).
-- **Browser only:** no phone line (telephony is a transport swap: SIP/Exotel instead of the browser socket).
+- **Browser only, no phone line.** With a telephony provider such as Exotel (Indian numbers, call audio streamed to
+  our server), the supplier could ring a trainee's mobile, which is closer to the real job and works on weak
+  internet, and the same engine could make the real outbound buyer-qualification calls. The transport is isolated,
+  so this is a new adapter plus 8 kHz re-tuning, not a rebuild; outbound calls to real customers also need
+  calling-hours, DND and consent handling (checklist in SYSTEM_DESIGN.md §16a).
 - **No follow-up call scenario:** I chose to make the first call realistic and the feedback trustworthy first.
   Follow-ups need memory of the earlier call; the persona's hidden state and outcome are already stored per call,
   so it's a natural next step.
-- **Single-session personas:** the same persona reacts the same way next time, so trainees could memorise it.
-  Next: randomise hidden details per call.
+- **Memorisable personas:** fixed details could be learned after a few calls. The "vary details" option keeps each
+  persona's psychology but samples a new business, city, numbers and hidden worry per call; the wording is still
+  LLM-generated around a fixed archetype.
 - **Provider quotas:** the prototype runs on prepaid/free tiers. A round of simulations once exhausted the Sarvam
   credit, and live calls then fell back to Groq (replies) and the on-device Kokoro voice (non-Indian accent). Batch
   jobs now default to Groq and use paid credit only with `ALLOW_PAID_BATCH=1`. Production would use paid quotas

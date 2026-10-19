@@ -34,6 +34,12 @@ CHANGES = """## What changed along the way, and why
 8. *Script and vocabulary for the voice*: the Indian voice (Sarvam Bulbul) needs Devanagari with digits (Roman text was
    read with an English accent), and Devanagari pulls LLMs into formal Hindi ("क्षमा कीजिए"), so the prompt asks for
    everyday spoken words and a normaliser swaps the usual offenders.
+9. *No loops*: in a live call the angry persona repeated the same complaint three turns running. A reply that
+   nearly matches one of the last two is regenerated once with a private "say something different" hint.
+10. *Wrap-up hint*: 60 s before the call's time limit the persona is told privately to move to a natural close,
+   so long calls end like real ones instead of being cut off.
+11. *Brush-off, then silence = hang up*: after "फालतू कॉल मत करो" a silent trainee got "हेलो? सुनाई दे रहा है?",
+   which no annoyed supplier says. After a brush-off, silence now ends the call ("ठीक है, फ़ोन रखता हूँ।").
 
 **Feedback evaluator prompt**
 1. *v1* had generic sales criteria (including "payment link") and let the LLM pick the overall score. v2 uses six
@@ -51,6 +57,9 @@ CHANGES = """## What changed along the way, and why
    lines are now labelled by role, quotes are verified in code, and misattributed criteria are re-scored once.
 8. *Shorter quotes, bigger budget*: long Devanagari quotes used up the output budget and the scorecard came back with
    scores but no summary or advice. Quotes are capped at 12 words and comments at one sentence.
+9. *Separate "did you uncover it?" check*: the reveal card said "missed" for facts the supplier had in fact said
+   while venting. A small focused prompt (below) now labels each hidden fact as uncovered by the trainee's
+   questions, volunteered by the supplier, or missed.
 """
 
 
@@ -80,10 +89,17 @@ def main():
             return {}
     import asyncio
     asyncio.run(scorecard.judge(Capture(), rec))
+    judge_prompt = captured["msgs"][0]["content"]
+    rec_h = {**rec, "context": {**TRAINER_PERSONAS[0]}}
+    asyncio.run(scorecard.hidden_info_check(Capture(), rec_h))
+    hidden_prompt = captured["msgs"][0]["content"]
     out += ["## 4. Feedback evaluator (after the call)", "",
             "Weights: " + json.dumps({k: w for k, (w, _) in scorecard._criteria("trainer").items()}), "",
-            "```text", captured["msgs"][0]["content"], "```", "",
+            "```text", judge_prompt, "```", "",
             "User message: `Final structured state: <mood/outcome JSON>` followed by the timestamped transcript.", "",
+            "### Hidden-fact check (after the evaluator)", "",
+            "```text", hidden_prompt, "```", "",
+            "User message: the two hidden facts, then the call as TRAINEE/SUPPLIER pairs.", "",
             "## 5. Simulated trainees (used only to test the personas and the evaluator)", ""]
     for lv, txt in TRAINEE.items():
         out += [f"### {lv}", "", "```text", txt, "```", ""]
