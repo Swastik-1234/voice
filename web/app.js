@@ -381,6 +381,12 @@ async function loadAnalytics() {
   barChart($("chartDays"), Object.entries(a.calls_per_day).map(([d, n]) => [new Date(d).toLocaleDateString("en-IN", { day: "numeric", month: "short" }), n]));
   lineChart($("chartScores"), a.score_trend.map(s => [s.call_id.slice(9, 15).replace(/(..)(..)(..)/, "$1:$2"), s.score]));
   barChart($("chartModes"), Object.entries(a.by_mode));
+  const ex = a.experiments || [];
+  $("abCard").innerHTML = `<h3>Live A/B test</h3>` + (ex.length ? `<table class="tbl" style="width:100%;font-size:14px">
+    <thead><tr><th style="text-align:left">Experiment</th><th>Arm</th><th style="text-align:left">Setting</th><th>Calls</th><th>Mean score</th><th>Meeting / qualified</th><th>Median latency</th></tr></thead><tbody>
+    ${ex.map(e => `<tr><td>${esc(e.name)}</td><td style="text-align:center">${e.arm}</td><td><code>${esc(e.setting)}=${esc(e.value)}</code></td><td style="text-align:center">${e.calls}${e.enough_data ? "" : ' <span class="chip warn" title="Under 30 calls per arm: the difference is mostly noise">few</span>'}</td>
+      <td style="text-align:center">${e.mean_score ?? "–"}</td><td style="text-align:center">${pct(e.success_rate)}</td><td style="text-align:center">${e.latency_p50_ms ? e.latency_p50_ms + " ms" : "–"}</td></tr>`).join("")}</tbody></table>`
+    : `<p class="muted" style="margin:0">No experiment running. Set <code>AB_EXPERIMENT=name:setting=A|B</code> (for example <code>barge:soft_pause_min_speech_ms=300|450</code>) and restart: each call is assigned A or B at random and compared here.</p>`);
 }
 
 // ================================================================= quality

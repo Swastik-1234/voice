@@ -45,7 +45,7 @@ if BACKEND == "vllm":
     for name, tp in (("Qwen/Qwen3-14B-AWQ", torch.cuda.device_count()), ("Qwen/Qwen3-8B-AWQ", 1)):
         try:
             llm = LLM(name, quantization="awq", dtype="half", tensor_parallel_size=tp, max_model_len=6144,
-                      gpu_memory_utilization=0.90, enable_prefix_caching=True, seed=0)
+                      gpu_memory_utilization=0.90, enable_prefix_caching=False, seed=0)   # its Triton kernel fails to compile on T4 (sm75)
             TEACHER = f"{name.split('/')[-1]} (vLLM, tp={tp})"
             break
         except Exception as e:

@@ -65,6 +65,7 @@ def _summary(rec: dict, card: dict | None) -> dict:
         "audit": audit.get("verdict"), "lead": lead, "qualified": _qualified(rec),
         "handoff": any(e["kind"] in ("handoff", "whatsapp") for e in rec.get("events", [])),
         "latency_p50": int(statistics.median(lat)) if lat else None,
+        "experiment": rec.get("experiment"),
         "providers": rec.get("providers"), "source": rec.get("source", "live"), "has_audio": (settings.calls_dir / rec.get("audio", "-")).exists(),
     }
 
@@ -104,7 +105,28 @@ async def analytics():
         "avg_duration_s": round(statistics.mean(r["duration_s"] for r in rows if r["duration_s"]), 1) if rows else None,
         "calls_per_day": dict(sorted(by_day.items())[-14:]),
         "score_trend": [{"call_id": r["call_id"], "score": r["score"]} for r in reversed(rows) if r["score"] is not None][-20:],
+        "experiments": ab_results(rows),
     }
+
+
+def ab_results(rows: list[dict]) -> list[dict]:
+    """Live A/B: per experiment and arm, calls, mean score, meeting/qualified rate and median latency. Arms are
+    assigned at random per call, so the difference is the setting's effect plus noise; small n is flagged."""
+    groups: dict[tuple, list[dict]] = {}
+    for r in rows:
+        ex = r.get("experiment") or {}
+        if ex.get("name") and ex.get("arm"):
+            groups.setdefault((ex["name"], ex["setting"], ex["arm"], str(ex.get("value"))), []).append(r)
+    out = []
+    for (name, setting, arm, value), rs in sorted(groups.items()):
+        sc = [r["score"] for r in rs if isinstance(r["score"], (int, float))]
+        lat = sorted(r["latency_p50"] for r in rs if r["latency_p50"])
+        win = [r for r in rs if r["outcome"] in ("meeting_booked",) or r["qualified"]]
+        out.append({"name": name, "setting": setting, "arm": arm, "value": value, "calls": len(rs),
+                    "mean_score": round(statistics.mean(sc), 1) if sc else None,
+                    "success_rate": round(len(win) / len(rs), 3), "latency_p50_ms": lat[len(lat) // 2] if lat else None,
+                    "enough_data": len(rs) >= 30})
+    return out
 
 
 @router.get("/leads.csv")

@@ -113,6 +113,9 @@ class Settings:
     # --- public deployment ---
     access_code: str = os.getenv("ACCESS_CODE", "")             # set -> every page, API and call needs the code
     call_library: bool = os.getenv("CALL_LIBRARY", "on") == "on"  # off -> recordings/transcripts never served
+    # live A/B (INDUSTRY_DESIGN P8): "<name>:<setting>=<A>|<B>", e.g. "barge:soft_pause_min_speech_ms=300|450".
+    # Each call gets arm A or B at random; Analytics compares the arms. Any TurnTaking field or silence_timeout_s.
+    ab_experiment: str = os.getenv("AB_EXPERIMENT", "")
 
 
 settings = Settings()

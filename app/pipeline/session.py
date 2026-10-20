@@ -158,6 +158,14 @@ class TranscriptEntry:
     words: list = field(default_factory=list)
 
 
+def parse_experiment(spec: str) -> dict | None:
+    """"pitch_pause:endpoint_silence_pitch_ms=500|700" -> {name, setting, values: {A, B}}; None if unset or malformed."""
+    m = re.fullmatch(r"\s*([\w-]+):(\w+)=([^|]+)\|([^|]+)\s*", spec or "")
+    if not m:
+        return None
+    return {"name": m.group(1), "setting": m.group(2), "values": {"A": m.group(3).strip(), "B": m.group(4).strip()}}
+
+
 class CallSession:
     def __init__(self, pb: Playbook, stt_factory: Callable[..., STTStream], tts: TTS, llm: LLM,
                  send_json: Callable[[dict], Awaitable[None]], send_audio: Callable[[bytes], Awaitable[None]],
@@ -169,6 +177,19 @@ class CallSession:
         self.tt = dataclasses.replace(settings.tt, **{k: v for k, v in pb.plan.items() if k in tt_fields})
         self.silence_timeout_s = pb.plan.get("silence_timeout_s", settings.silence_timeout_s)
         self.max_call_s = pb.plan.get("max_call_s", settings.max_call_s)
+        self.experiment = parse_experiment(settings.ab_experiment)
+        if self.experiment:
+            import random
+            ex = self.experiment
+            ex["arm"] = random.choice("AB")
+            ex["value"] = ex["values"][ex["arm"]]
+            if ex["setting"] in tt_fields:
+                self.tt = dataclasses.replace(self.tt, **{ex["setting"]: type(getattr(self.tt, ex["setting"]))(ex["value"])})
+            elif ex["setting"] == "silence_timeout_s":
+                self.silence_timeout_s = float(ex["value"])
+            else:                                       # unknown setting: no fake A/B results
+                log.warning("AB_EXPERIMENT setting %r is not a TurnTaking field or silence_timeout_s: ignored", ex["setting"])
+                self.experiment = None
         # fingerprint of the behaviour config, stored on every call: lets live calls be compared by variant (A/B)
         import hashlib
         self.config_variant = hashlib.sha1(json.dumps([dataclasses.asdict(self.tt), self.silence_timeout_s, self.max_call_s,
@@ -1172,7 +1193,7 @@ class CallSession:
             "user_segments": self.user_segments, "agent_segments": self.agent_segments,
             "near_field": {"user_level_rms": round(self.user_level or 0), "dropped_background_words": self.dropped_bg_words},
             "speculation": {"started": self.spec_started, "used": self.spec_hits},
-            "config_variant": self.config_variant, "plan": self.pb.plan,
+            "config_variant": self.config_variant, "plan": self.pb.plan, "experiment": self.experiment,
             "providers": {"stt": settings.stt_provider, "llm": getattr(self.llm, "name", "?"),
                           "tts": settings.tts_provider},
         }

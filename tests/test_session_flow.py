@@ -117,3 +117,16 @@ def test_persona_guard_never_leaves_silence():
         await say(s, "नमस्ते सर")
         assert spoken(sent)[-1] == "अच्छा, बोलिए।"
     asyncio.run(run())
+
+
+def test_ab_experiment_assigns_an_arm(monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, "ab_experiment", "barge:soft_pause_min_speech_ms=300|450")
+    arms = set()
+    for _ in range(40):
+        s, _ = make("buyer_qualification", "PVC Pipe", FakeLLM())
+        arms.add(s.experiment["arm"])
+        assert s.tt.soft_pause_min_speech_ms == {"A": 300, "B": 450}[s.experiment["arm"]]
+    assert arms == {"A", "B"}
+    monkeypatch.setattr(settings, "ab_experiment", "x:not_a_setting=1|2")
+    assert make("buyer_qualification", "PVC Pipe", FakeLLM())[0].experiment is None
