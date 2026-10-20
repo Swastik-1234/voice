@@ -21,6 +21,7 @@ import numpy as np
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
+from app.agent import persona_rules
 from app.agent import state as call_state
 from app.agent.entities import extract_quantities
 from app.agent.knowledge import PITCH_WORDS, keyterms, match_city
@@ -835,6 +836,13 @@ class CallSession:
         recent = [_norm_text(x["content"]) for x in self.history if x["role"] == "assistant"][-2:]
         return any(r and fuzz.partial_ratio(a, r) >= 88 for r in recent)
 
+    def _persona_violation(self, phrase: str) -> str | None:
+        """Practice calls: the supplier is about to break character, coach the trainee, or offer the meeting itself
+        (the same rules that filter the persona training data)."""
+        if self.pb.id != "trainer":
+            return None
+        return persona_rules.live_violation(phrase, " ".join(x["content"] for x in self.history if x["role"] == "user"))
+
     async def _reply(self, hints: str, m: TurnMetrics, t_last_voice: float, spec: dict | None = None,
                      retry: bool = False):
         t_commit = time.monotonic()
@@ -857,12 +865,12 @@ class CallSession:
         self.tts_stream = await self.tts.new_stream(self.pb.voice_id, "hi")
         audio_task = asyncio.create_task(self._pump_audio(self.tts_stream, m, t_last_voice))
         full, buf, first_tok, first_push = "", "", None, None
-        rest, pushed_first, guarded, repeated = "", False, None, False
+        rest, pushed_first, guarded, repeated, violated = "", False, None, False, None
         sentences, total_chars, capped = 0, 0, False
         ack_stripped = False
         try:
             async for tok in tokens():
-                if guarded or capped or repeated:
+                if guarded or capped or repeated or violated:
                     break
                 if first_tok is None:
                     first_tok = time.monotonic()
@@ -913,6 +921,17 @@ class CallSession:
                         if len(rest) < 160 and not capped:
                             continue
                         phrase, rest = rest, ""
+                    bad = self._persona_violation(phrase)
+                    if bad and not pushed_first and not retry:
+                        violated = bad                        # nothing spoken yet: regenerate once with the fix
+                        break
+                    if bad:                                   # the retry broke it too, or mid-reply: drop it, stop
+                        await self._event("persona_guard", detail=f"{bad}: {phrase.strip()[:80]}")
+                        if pushed_first:
+                            capped, full = True, self.agent_text_now
+                        else:
+                            guarded = "अच्छा, बोलिए।"          # never leave the trainee in silence
+                        break
                     if not pushed_first and not retry and self._repeats_recent(phrase):
                         repeated = True                       # nothing spoken yet: regenerate once, differently
                         break
@@ -929,6 +948,11 @@ class CallSession:
                         break
             if spec:
                 spec["task"].cancel()               # capped/guarded: stop generating the rest of the draft
+            if violated:
+                await self.tts_stream.cancel()
+                audio_task.cancel()
+                await self._event("persona_guard", detail=f"{violated}: regenerated")
+                return await self._reply(hints + "\n" + persona_rules.LIVE_FIX[violated], m, t_last_voice, retry=True)
             if repeated:
                 await self.tts_stream.cancel()
                 audio_task.cancel()
@@ -944,6 +968,9 @@ class CallSession:
                 # keep any tag the model already emitted; drop the unspoken remainder (and remember only what was said)
                 tags_seen = TAG_RE.findall(normalize_tags(full))
                 buf, full = "", self.agent_text_now + "".join(f"[[{x}]]" for x in tags_seen)
+            if buf and self._persona_violation(buf):
+                await self._event("persona_guard", detail=f"{self._persona_violation(buf)}: {buf[:80]}")
+                buf, full = "", self.agent_text_now
             if buf and not guarded:
                 safe = self._guard(buf)
                 if safe:

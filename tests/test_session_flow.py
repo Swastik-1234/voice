@@ -92,3 +92,28 @@ def test_repeated_reply_is_regenerated():
 def test_tag_only_reply_ends_the_call():
     from app.agent.playbooks import call_ending_tags
     assert call_ending_tags("", ["END_CALL"]) == ["END_CALL"]
+
+
+def test_persona_guard_regenerates_character_break():
+    async def run():
+        def reply(msgs):                       # first draft breaks character; the retry (with the fix hint) doesn't
+            fixed = any("Stay in character" in m["content"] for m in msgs)
+            return "देखिए, मैं तो सप्लायर हूँ, फिर से इंडियामार्ट?" if fixed else \
+                "मैं एक AI असिस्टेंट हूँ, आप अच्छा कर रहे हैं।"
+        llm = FakeLLM(fn=reply)
+        s, sent = make("trainer", "sunil_angry", llm)
+        s.state = "listening"
+        await say(s, "नमस्ते सर, मैं इंडियामार्ट से बोल रहा हूँ")
+        out = " ".join(spoken(sent))
+        assert "AI" not in out and "असिस्टेंट" not in out
+        assert "सप्लायर" in out and len(llm.calls) == 2
+    asyncio.run(run())
+
+
+def test_persona_guard_never_leaves_silence():
+    async def run():
+        s, sent = make("trainer", "sunil_angry", FakeLLM("मैं एक AI हूँ।"))   # breaks character every time
+        s.state = "listening"
+        await say(s, "नमस्ते सर")
+        assert spoken(sent)[-1] == "अच्छा, बोलिए।"
+    asyncio.run(run())

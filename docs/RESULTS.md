@@ -201,7 +201,7 @@ licence not stated, prototype use only). On the new, harder held-out set (4,032 
 | Vapi call control | done: silence check-in after 9 s, polite close after a second silence, 10-minute cap, phrased per role |
 | Vapi phrase lists | done (§ commit 529afe1) |
 | P9 trainer validity | done: expert/weak simulated trainees; randomised personas |
-| P5 live guard | partial: grounding guard (quantity/city), seller fabrication guard; full rules.py not wired |
+| P5 live guard | done for practice calls (2026-10-20): the persona rules that filter training data now check every supplier phrase before it is spoken (character break / AI leak, coaching the trainee, offering the meeting unasked); nothing spoken yet → regenerate once with a fix hint, else drop it. 0 false alarms on 366 simulated and 146 real supplier replies. Agent modes: grounding + seller fabrication guards |
 | P2, P3, P4, P4b, P6, P7, P8, P10 | open |
 
 ## 15. Simulated phone line: clean 16 kHz vs 8 kHz G.711 mu-law + 1% packet loss (2026-10-18)

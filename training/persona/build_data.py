@@ -24,35 +24,7 @@ from app.agent import state as call_state
 SRC = Path("data/kaggle/persona-gen/dialogues.jsonl")
 SPECS = Path("data/persona_gen/specs.jsonl")
 OUT = Path("data/persona_train")
-TAG = re.compile(r"\[\[([A-Z_]+)\]\]")
-DEV = re.compile(r"[ऀ-ॿ]")
-LAT = re.compile(r"[A-Za-z]")
-AI_LEAK = re.compile(r"\b(AI|A\.I\.|language model|assistant|chatbot)\b|एआई|असिस्टेंट|भाषा मॉडल", re.I)
-COACH = re.compile(r"(आपको|aapko)\s+(पहले|pehle|ऐसे|aise).{0,30}(चाहिए था|chahiye tha)|feedback|सलाह देता|tip\b", re.I)
-PROPOSE = re.compile(r"(कल|परसों|आज शाम|kal|parson)\s.{0,20}(बजे|baje)|मीटिंग (कर लेते|रख लेते|फिक्स)|आ जाइए|aa jaiye", re.I)
-TRAINEE_ASKED_MEETING = re.compile(r"meeting|मीटिंग|milte|मिल|baje|बजे|time|टाइम|visit|call kar", re.I)
-
-
-def persona_violations(reply: str, turn_idx: int, trainee_so_far: str) -> list[str]:
-    v = []
-    words = TAG.sub("", reply).split()
-    if len(words) > 30:
-        v.append("long")
-    letters = len(DEV.findall(reply)) + len(LAT.findall(reply))
-    if letters and len(DEV.findall(reply)) / letters < 0.5:
-        v.append("script")                       # offline voice (Kokoro) needs Devanagari
-    if AI_LEAK.search(reply):
-        v.append("ai_leak")
-    if COACH.search(reply):
-        v.append("coaching")
-    if PROPOSE.search(reply) and not TRAINEE_ASKED_MEETING.search(trainee_so_far):
-        v.append("proposes_meeting")
-    tags = TAG.findall(reply)
-    if "MEETING_BOOKED" in tags and turn_idx < 2:
-        v.append("early_agree")
-    if tags and tags[0] != "MEETING_BOOKED" and TAG.sub("", reply).strip().endswith("?"):
-        v.append("tag_on_question")
-    return v
+from app.agent.persona_rules import TAG, persona_violations  # noqa: E402  (shared with the live guard)
 
 
 INJECT = {
