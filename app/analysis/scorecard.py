@@ -140,6 +140,11 @@ Give at most 3 improvements, the most important first, each anchored to a moment
     # no reasoning mode: on Sarvam-105b it made this call time out (153 s) while reasoning-off returns in ~6 s;
     # temperature 0 so the same call gets the same feedback
     out = await llm.complete_json(msgs, max_tokens=6000, reasoning=None, temperature=0.0)
+    # scores from different evaluator models are not comparable (same call: Groq 3 and 6, Sarvam 18), so every
+    # scorecard records which model produced it and is marked provisional when a fallback did
+    members = getattr(llm, "members", None)
+    out["evaluator"] = getattr(llm, "last_used", None) or getattr(llm, "name", None)
+    out["provisional"] = bool(members) and out["evaluator"] != members[0].name
     for k, v in list((out.get("scores") or {}).items()):
         if not isinstance(v, dict):                             # judge sometimes flattens {"score": 4} to 4 or "4"
             v = {"score": v, "evidence": "", "comment": ""}

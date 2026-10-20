@@ -281,7 +281,8 @@ function scorecardHTML(c) {
   return `<div class="card"><div class="score-top">${donut(j.overall)}<div style="flex:1;min-width:240px">
       <div class="label">${c.mode === "trainer" ? "Your practice score" : "QA scorecard · " + esc(c.mode.replace(/_/g, " "))}</div>
       <div style="font-size:18px;font-weight:600;margin:2px 0">${esc((j.outcome || "–").replace(/_/g, " "))}</div>
-      <div class="muted" style="font-size:14px">${esc(j.summary || j.error || "")}</div></div></div>
+      <div class="muted" style="font-size:14px">${esc(j.summary || j.error || "")}</div>
+      ${j.provisional ? `<div class="chip warn" style="margin-top:8px;text-transform:none;letter-spacing:0" title="The main evaluator was unavailable. Scores from different models are not comparable.">Provisional: scored by backup evaluator ${esc((j.evaluator || "").split(":").pop())}</div>` : ""}</div></div>
       <div class="tiles" style="margin-top:14px">${tiles.map(([k, v]) => `<div class="tile"><span>${k}</span><b>${v ?? "–"}</b></div>`).join("")}</div></div>
     ${hr}<div class="two"><div class="card"><h3>Rubric with evidence</h3>${crit || '<div class="muted">No rubric (judge unavailable).</div>'}</div>
     <div style="display:grid;gap:16px;align-content:start">${imp ? `<div class="card"><h3>Say this instead</h3><ul class="clean">${imp}</ul></div>` : ""}${nextP}${fu}</div></div>`;
