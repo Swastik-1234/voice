@@ -13,9 +13,14 @@ QUICK = os.environ.get("QUICK", "0") == "1"
 # transformers was ~10 min per dialogue turn for 16 dialogues on T4s (82 min for 7 turns, then OOM). Re-exec this
 # script inside a venv that has its own torch + vLLM.
 if not os.environ.get("IN_VENV"):
+    # Kaggle's Python has no ensurepip (python -m venv fails) and vLLM has no 3.13 wheels: uv brings its own 3.12.
+    # 0.9.x still runs on T4 (sm75); newer releases dropped the V0 engine that Turing GPUs need.
     venv = "/tmp/vllm-venv"
-    subprocess.run([sys.executable, "-m", "venv", venv], check=True)
-    r = subprocess.run([f"{venv}/bin/pip", "install", "-q", "vllm"], capture_output=True, text=True)
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "uv"], check=True)
+    subprocess.run(["uv", "venv", venv, "--python", "3.12", "-q"], check=True)
+    r = subprocess.run(["uv", "pip", "install", "--python", f"{venv}/bin/python", "-q", "vllm==0.9.2",
+                        "transformers==4.53.2"],              # 4.54+ clashes with vLLM 0.9 ("aimv2" already used)
+                       capture_output=True, text=True)
     print("venv vllm install rc", r.returncode, r.stderr[-1500:], flush=True)
     if r.returncode == 0:
         env = dict(os.environ, IN_VENV="1")
@@ -50,7 +55,9 @@ if BACKEND == "vllm":
     PERSONA = SamplingParams(temperature=0.7, top_p=0.9, max_tokens=140)
     TRAINEE = SamplingParams(temperature=0.8, top_p=0.95, max_tokens=140)
 if BACKEND is None:
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "bitsandbytes", "accelerate"], check=True)
+    pip = (["uv", "pip", "install", "--python", sys.executable] if os.environ.get("IN_VENV")
+           else [sys.executable, "-m", "pip", "install"])          # the uv venv has no pip
+    subprocess.run(pip + ["-q", "bitsandbytes", "accelerate"], check=True)
     from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: E402
     MODEL = "unsloth/Qwen3-8B-bnb-4bit"
     tok = AutoTokenizer.from_pretrained(MODEL)
@@ -74,9 +81,9 @@ def chat(convs, sp):
         outs = llm.chat(convs, sp, chat_template_kwargs={"enable_thinking": False}, use_tqdm=False)
         return [clean(o.outputs[0].text) for o in outs]
     res = []
-    for i in range(0, len(convs), 12):                      # small batches: the KV cache must fit a T4
+    for i in range(0, len(convs), 4):                       # small batches: the KV cache must fit a T4 (12 ran out)
         texts = [tok.apply_chat_template(c, tokenize=False, add_generation_prompt=True, enable_thinking=False)
-                 for c in convs[i:i + 12]]
+                 for c in convs[i:i + 4]]
         enc = tok(texts, return_tensors="pt", padding=True).to(hf.device)
         with torch.no_grad():
             out = hf.generate(**enc, max_new_tokens=140, do_sample=True, pad_token_id=tok.eos_token_id, **sp)

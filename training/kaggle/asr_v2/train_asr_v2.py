@@ -157,7 +157,14 @@ def real_clips(shard: int, limit: int) -> list[tuple[np.ndarray, str]]:
     rng.shuffle(tab)
     for r in tab:
         q = str(r.get("quality") or "")
-        text = re.sub(r"\s+", " ", (r.get("text") or "").replace("<hi-en>", "")).strip()
+        raw = r.get("text") or ""
+        # Only <hi-en> rows: the <hi> rows are largely misaligned or translated text (v2 test: hypothesis matched
+        # the reference in 18% of <hi> clips, so even the base model scored 90% WER), and their tag leaked into
+        # training targets ("omiasthi", "->hi》" in v2 output). Strip any tag from what remains.
+        if not raw.startswith("<hi-en>"):
+            why["not_hi_en"] = why.get("not_hi_en", 0) + 1
+            continue
+        text = re.sub(r"\s+", " ", re.sub(r"<[^>]{1,12}>", " ", raw)).strip()
         if not text or len(text) > 220:
             why["empty"] += 1
             continue

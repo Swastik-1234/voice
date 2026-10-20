@@ -220,3 +220,15 @@ numbers ("पाँच सौ piece" → "पांच सौ बीस", "ब�
 was trained with telephone band-limiting, so its quantities hold (its overall CER still rises). For phone lines:
 route quantity turns through our Whisper (or ensemble with Deepgram) and re-test on real 8 kHz recordings before
 going live, as SquadStack's Arth V2 work suggests.
+
+## 16. Whisper v2 on real speech: not adopted, and why (2026-10-20)
+The rerun trained on **19.5 h of real speech** (11,367 clips from 16 shards of agarwalayushi/hinglish) plus the
+domain clips. Domain test: quantity 99.3%, product 98.8%, city 95.7%. The real held-out score (WER 0.90 before and
+after) turned out to be meaningless:
+* 293 of the 300 held-out clips are `<hi>`-tagged rows, and in only **18%** of them does the transcript match the
+  reference at all: the text is largely misaligned or translated, so even the untouched base model "fails".
+* The `<hi>` tag was not stripped from training targets, and v2 learned to emit fragments like "omiasthi" and
+  "->hi》" on real speech.
+
+v1 stays in use. v3 trains and tests only on `<hi-en>` rows (the code-switched rows used in §12, which align) with all
+tags stripped. Lesson: check a sample of reference/hypothesis pairs before trusting any "real speech" number.
