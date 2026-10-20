@@ -63,7 +63,10 @@ class Settings:
     # Chosen by scripts/bench_llm.py (2026-10-13): Sarvam 105b-conversations had the best Hinglish (correct
     # gender agreement, natural confirmations) at 200-440 ms first token, vs Groq qwen 340-510 ms whose
     # free tier (8k tokens/min, 200k/day) we kept exhausting. Groq stays as a fallback with separate quota.
-    talker: str = os.getenv("TALKER", LOCAL_LLM if OFFLINE else "sarvam:sarvam-105b-conversations,groq:qwen/qwen3.8-27b,groq:openai/gpt-oss-20b")
+    talker: str = os.getenv("TALKER", LOCAL_LLM if OFFLINE else "sarvam:sarvam-105b-conversations,groq:qwen/qwen3.8-27b,mlx:asha-student,groq:openai/gpt-oss-20b")
+    # ^ our fine-tuned student (LoRA SFT, Qwen3-4B on MLX: python -m app.local_llm_server --adapter ...) sits AFTER
+    #   Groq for now: on this 16 GB Mac under memory pressure it took 2-11 s to first token (Groq 0.3 s), and ahead of
+    #   Groq it would add the 0.9 s hedge wait to every turn. Move it first once it is served fast (GPU / vLLM).
     # on-device: no background LLM state tracker (one laptop GPU is reserved for the reply; local hints still run)
     state_llm: str = os.getenv("STATE_LLM", "none" if OFFLINE else "groq:openai/gpt-oss-120b,sarvam:sarvam-105b")
     judge_llm: str = os.getenv("JUDGE_LLM", LOCAL_LLM if OFFLINE else "sarvam:sarvam-105b,groq:openai/gpt-oss-120b,groq:qwen/qwen3.8-27b")

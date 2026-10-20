@@ -91,6 +91,9 @@ class RateLimiter:
             await asyncio.sleep(delay)
 
 
+LOCAL_PROVIDERS = ("mlx", "ollama", "vllm")       # our own models (fine-tuned student), served by us
+
+
 class OpenAICompatLLM(LLM):
     """One provider + one model."""
 
@@ -121,6 +124,11 @@ class OpenAICompatLLM(LLM):
 
     async def stream(self, messages, temperature: float = 0.6, max_tokens: int = 220,
                      first_token_timeout: float = 8.0) -> AsyncIterator[str]:
+        if self.provider in LOCAL_PROVIDERS and any(m["role"] == "system" for m in messages[1:]):
+            # our fine-tuned student was trained on the student format (hint folded into the caller's turn); when it
+            # answers as a FALLBACK the session built the cloud format, so convert here
+            from app.agent.state import to_student_messages
+            messages = to_student_messages(messages)
         await self._pace(urgent=True)          # streaming = a live voice turn
         resp = await asyncio.wait_for(self.client.chat.completions.create(
             model=self.model, messages=messages, stream=True, temperature=temperature, max_tokens=max_tokens,
