@@ -89,7 +89,7 @@ class Settings:
 
     cartesia_api_key: str = os.getenv("CARTESIA_API_KEY", "")
     sarvam_tts_model: str = os.getenv("SARVAM_TTS_MODEL", "bulbul:v3")
-    sarvam_tts_pace: float = float(os.getenv("SARVAM_TTS_PACE", "1.2"))    # callers found 0.95 slow; numbers are still read as digits
+    sarvam_tts_pace: float = float(os.getenv("SARVAM_TTS_PACE", "1.3"))    # 0.95 felt slow; at 1.2 a caller asked "speed increase" twice (20 Oct)
     cartesia_model: str = os.getenv("CARTESIA_MODEL", "sonic-3")
     cartesia_version: str = os.getenv("CARTESIA_VERSION", "2025-04-16")
 
