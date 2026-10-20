@@ -221,4 +221,5 @@ docker build -t asha-trainer . && docker run -p 7860:7860 --env-file .env -e ACC
 * The gym's buyers and ASR noise are synthetic. They are calibrated on real failures but are not real
   customers. The next step is to replay real call recordings through the post-call audit.
 * Package prices in the knowledge base are illustrative, not IndiaMART's.
-* Phone telephony (Exotel/Twilio, 8 kHz μ-law) is not wired up. The transport is isolated, so it would be a new adapter.
+* Phone calls: an Exotel Voicebot adapter exists (`/exotel/ws`, `EXOTEL_AUTH`) and passes offline protocol tests,
+  but has not been run on a real Exotel number yet, and turn-taking has not been re-tuned for 8 kHz phone audio.

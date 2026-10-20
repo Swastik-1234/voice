@@ -116,6 +116,9 @@ class Settings:
     # live A/B (INDUSTRY_DESIGN P8): "<name>:<setting>=<A>|<B>", e.g. "barge:soft_pause_min_speech_ms=300|450".
     # Each call gets arm A or B at random; Analytics compares the arms. Any TurnTaking field or silence_timeout_s.
     ab_experiment: str = os.getenv("AB_EXPERIMENT", "")
+    # Exotel Voicebot applet -> wss://<user>:<pass>@host/exotel/ws?mode=trainer&scenario=sunil_angry (Exotel sends
+    # the credentials as Basic auth). Unset = phone endpoint off.
+    exotel_auth: str = os.getenv("EXOTEL_AUTH", "")
 
 
 settings = Settings()

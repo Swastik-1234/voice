@@ -246,3 +246,60 @@ async def ws_call(ws: WebSocket):
             await ws.close()
         except Exception:
             pass
+
+
+@app.websocket("/exotel/ws")
+async def exotel_call(ws: WebSocket):
+    """A phone call through Exotel's Voicebot applet, running the same CallSession as the browser."""
+    import base64
+    import hmac
+    from app.telephony.exotel import ExotelBridge
+    got = ws.headers.get("authorization", "")
+    want = "Basic " + base64.b64encode(settings.exotel_auth.encode()).decode() if settings.exotel_auth else ""
+    if not want or not hmac.compare_digest(got, want):
+        await ws.close(code=4401)
+        return
+    await ws.accept()
+    start, bridge, session, tts = None, None, None, None
+    try:
+        while start is None:                                   # "connected", then "start"
+            m = json.loads(await ws.receive_text())
+            if m.get("event") == "start":
+                start = m
+        params = {**dict(ws.query_params), **(start["start"].get("custom_parameters") or {})}
+        rate = int((start["start"].get("media_format") or {}).get("sample_rate") or 8000)
+        pb = make_playbook(params.get("mode", "trainer"), params.get("scenario") or "sunil_angry")
+        bridge = ExotelBridge(ws, rate, start["stream_sid"], settings.tts_sample_rate)
+        tts = make_tts()
+        session = CallSession(pb, make_stt_factory(), tts, make_llm(), bridge.send_json, bridge.send_audio,
+                              state_llm=make_state_llm())
+        session.source = "phone"
+        await session.start()
+        log.info("phone call %s started (%d Hz, call %s): %s", session.id, rate, start["start"].get("call_sid"), pb.title)
+        while True:
+            m = json.loads(await ws.receive_text())
+            ev = m.get("event")
+            if ev == "media":
+                await session.on_audio(bridge.decode_media(m))
+            elif ev == "stop":
+                break
+            if (bridge.hangup or session.ended) and bridge.drained():   # the goodbye has finished playing
+                break
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        if bridge:
+            await bridge.close()
+        if session:
+            await session.stop()
+            await tts.close()
+            rec = session.save()
+            log.info("phone call %s saved (%.1fs)", session.id, rec["duration_s"])
+            if len(rec["transcript"]) >= 2:
+                async def _quiet(d):
+                    pass
+                await asyncio.shield(asyncio.ensure_future(post_call(rec, _quiet)))
+        try:
+            await ws.close()
+        except Exception:
+            pass

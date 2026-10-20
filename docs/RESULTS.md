@@ -204,7 +204,8 @@ licence not stated, prototype use only). On the new, harder held-out set (4,032 
 | P5 live guard | done for practice calls (2026-10-20): the persona rules that filter training data now check every supplier phrase before it is spoken (character break / AI leak, coaching the trainee, offering the meeting unasked); nothing spoken yet → regenerate once with a fix hint, else drop it. 0 false alarms on 366 simulated and 146 real supplier replies. Agent modes: grounding + seller fabrication guards |
 | P8 live A/B | done (2026-10-20): `AB_EXPERIMENT=name:setting=A|B` assigns each call an arm at random (any TurnTaking field or silence_timeout_s; unknown settings are refused, not faked); the arm is stored on the call and the Analytics page compares calls, mean score, meeting/qualified rate and latency per arm, flagging arms under 30 calls |
 | Evaluator consistency | partial: every scorecard records which model scored it; fallback-evaluator scores are labelled provisional. Median-of-N scoring not yet measured (needs paid evaluator calls: Groq rate limits mixed models in the test) |
-| P2, P3, P4b, P6, P7, P10 | open |
+| P4b Exotel transport | built and tested offline (2026-10-20): `/exotel/ws` speaks Exotel's Voicebot stream protocol (connected/start/media/stop in; media/clear out), resamples 8/16/24 kHz ↔ the pipeline, sends 320-byte-aligned ≥100 ms chunks paced in real time with a 0.3 s lead so soft pause and "clear" give the same barge-in as the browser, closes after the goodbye has played, Basic auth via `EXOTEL_AUTH`. Not yet run on a real Exotel number (needs an account); narrowband turn-taking re-tune and operator failover still open |
+| P2, P3, P6, P7, P10 | open |
 
 ## 15. Simulated phone line: clean 16 kHz vs 8 kHz G.711 mu-law + 1% packet loss (2026-10-18)
 [training/asr/eval_phone.py](../training/asr/eval_phone.py): real human recordings through a simulated phone line
