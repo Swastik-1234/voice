@@ -166,6 +166,40 @@ ARCHETYPE_PACE = {"busy": 0.08, "angry": 0.06, "price": 0.0, "confused": -0.10, 
 WARM_MAX_S = 30.0       # an idle Bulbul socket was still fine after 40 s
 
 
+# Caller emotion -> how the AGENT speaks (buyer / seller calls). Instant cues from the caller's own words (the
+# background tracker's sentiment lags a turn), checked in priority order. Each one changes the wording (a private
+# style hint) and the voice (pace offset): de-escalate an annoyed caller slowly and calmly, simplify for a confused
+# one, get to the point for a rushed one, match a warm one.
+EMOTION_CUES = [
+    ("annoyed", re.compile(r"फालतू|फ़ालतू|बकवास|परेशान|गुस्सा|दिमा[गग़]़? ?(?:खराब|ख़राब|मत खा)|बार[- ]?बार|कितनी बार|बेकार|झूठ|धोखा|तंग|irritat|annoy|"
+                           r"faltu|bakwas|pareshan|gussa|baar baar|kitni baar|bekar|jhooth|fraud|मत करो|बंद करो|छोड़ो|chhodo", re.I)),
+    ("confused", re.compile(r"समझ नहीं|समझा नहीं|समझी नहीं|क्या मतलब|मतलब क्या|मतलब\?|फिर से बता|दोबारा बता|कैसे काम|"
+                            r"samajh nahi|samjha nahi|kya matlab|matlab kya|phir se bata|dobara|confus|"
+                            r"नहीं पता|पता नहीं|मुझे नहीं मालूम", re.I)),
+    ("rushed", re.compile(r"जल्दी|फटाफट|टाइम नहीं|समय नहीं|बिज़ी|बिजी|व्यस्त|सीधे|पॉइंट पर|शॉर्ट में|"
+                          r"jaldi|fatafat|time nahi|busy|seedha|point pe|short mein|quickly", re.I)),
+    ("warm", re.compile(r"बढ़िया|बहुत अच्छा|अच्छा लगा|शानदार|ज़रूर(?!त)|जरूर(?!त)|इंटरेस्टेड|दिलचस्प|धन्यवाद|शुक्रिया|"
+                        r"badhiya|bahut accha|great|awesome|interested|zaroor|sounds good|thank", re.I)),
+]
+EMOTION_STYLE = {
+    "annoyed": "\nCALLER MOOD: annoyed. Lower your energy: acknowledge it and apologise in a few words, stay calm, do NOT "
+               "pitch in this reply; ask one gentle question or offer to call back.",
+    "confused": "\nCALLER MOOD: confused. Slow down: say it again in simpler everyday words, one idea only, no jargon, "
+                "then check they understood.",
+    "rushed": "\nCALLER MOOD: in a hurry. One short sentence, straight to the point; offer to send details on WhatsApp.",
+    "warm": "\nCALLER MOOD: positive. Match their warmth: friendly and a little more energetic, then move to the next step.",
+}
+EMOTION_PACE = {"annoyed": -0.10, "confused": -0.12, "rushed": 0.10, "warm": 0.04}
+EMOTION_LABEL = {"annoyed": "calm, slower", "confused": "simpler, slower", "rushed": "brief, faster", "warm": "warmer, livelier"}
+
+
+def caller_emotion(text: str, tracker_sentiment: str | None = None) -> str | None:
+    for name, rx in EMOTION_CUES:
+        if rx.search(text or ""):
+            return name
+    return {"angry": "annoyed", "negative": "annoyed", "positive": "warm"}.get((tracker_sentiment or "").lower())
+
+
 def mood_pace(base: float, archetype: str | None, slots: dict) -> float:
     p = base + ARCHETYPE_PACE.get(archetype or "", 0.0)
     patience, interest = slots.get("patience"), slots.get("interest")
@@ -196,6 +230,8 @@ class CallSession:
         self.silence_timeout_s = pb.plan.get("silence_timeout_s", settings.silence_timeout_s)
         self.max_call_s = pb.plan.get("max_call_s", settings.max_call_s)
         self.speculate = settings.speculate
+        self.caller_emotion: str | None = None      # agent calls: how the caller sounds now (drives style + pace)
+        self.tracker_sentiment: str | None = None
         self.experiment = parse_experiment(settings.ab_experiment)
         if self.experiment:
             import random
@@ -735,6 +771,13 @@ class CallSession:
         prev_user = [x["content"] for x in self.history[:-1] if x["role"] == "user"]
         hints = self._turn_hints(text, conf, self.low_conf_streak, self.slot_snapshots + [snapshot], prev_user)
         self.slot_snapshots.append(snapshot)
+        if self.pb.ai_role == "agent":
+            emo = caller_emotion(text, self.tracker_sentiment)
+            if emo != self.caller_emotion:
+                self.caller_emotion = emo
+                pace = self._voice_pace()
+                await self._event("caller_emotion", detail=(f"{emo} → {EMOTION_LABEL[emo]}" if emo else "neutral → normal")
+                                  + (f", pace {pace:.2f}" if pace else ""))
         spec, self.spec = self.spec, None
         if spec and not (spec["key"] == _norm_text(text) and _hint_key(spec["hints"]) == _hint_key(hints)):
             spec["task"].cancel()                    # the caller kept talking / the words changed: discard the draft
@@ -811,6 +854,9 @@ class CallSession:
                       if self.pb.ai_role == "customer" else
                       "\nWRAP UP: the call is near its time limit. Move to the close now: confirm the next step in one "
                       "sentence and thank them.")
+        emo = caller_emotion(text, self.tracker_sentiment) if self.pb.ai_role == "agent" else None
+        if emo:
+            hints += EMOTION_STYLE[emo]
         if self.pb.ai_role == "agent" and len(snapshots) >= 4 and len(set(snapshots[-4:])) == 1:
             # three caller turns in a row added nothing: stop re-asking, move to another channel
             hints += ("\nSTUCK: the last 3 exchanges added no new information (likely a bad line or unclear audio). "
@@ -870,6 +916,7 @@ class CallSession:
         async def run():
             out = await call_state.update(self.state_llm, self.pb, self.history)
             if out:
+                self.tracker_sentiment = out.get("sentiment")
                 await self.send_json({"type": "slots", "slots": self.pb.slots,
                                       "confidence": out.get("understanding_confidence"),
                                       "sentiment": out.get("sentiment"), "needs_human": out.get("needs_human")})
@@ -892,7 +939,7 @@ class CallSession:
         if base is None:
             return None
         if self.pb.id != "trainer":
-            return base
+            return round(min(1.5, max(0.85, base + EMOTION_PACE.get(self.caller_emotion or "", 0.0))), 2)
         return mood_pace(base, self.pb.context.get("archetype"), self.pb.slots)
 
     def _open_warm_voice(self):

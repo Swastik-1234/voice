@@ -273,3 +273,13 @@ Changes:
 What would cut more: STT is the floor of the end-of-turn wait (finals ~360 ms after speech), and Bulbul's ~310 ms
 synthesis floor is the vendor's. Going well below ~800 ms would need an STT with faster finals or a
 streaming-native TTS; the guide's sub-500 ms targets assume an integrated speech-to-speech stack.
+
+## 18. Caller emotion → agent style and voice (buyer / seller calls, 2026-10-20)
+The tracker already reported caller sentiment, but only to the screen. Now each caller turn is classified from the
+caller's own words (instant; the tracker's sentiment is the backup): annoyed, confused, rushed or warm. The agent
+gets a private style instruction (annoyed → apologise briefly, calm, no pitch this turn; confused → simpler words,
+one idea, check understanding; rushed → one sentence, offer WhatsApp; warm → match the warmth, move to the next
+step) and its voice pace shifts (annoyed −0.10, confused −0.12, rushed +0.10, warm +0.04). Each change is logged as
+a `caller_emotion` event, visible live on the call screen. On 425 real caller lines: 11 flagged; two false
+positives ("ज़रूरत" read as "ज़रूर", "दिमाग़ में" read as annoyance) fixed. Text cues only: tone of voice (pitch,
+loudness) is not used yet.

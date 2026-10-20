@@ -160,3 +160,31 @@ def test_ab_experiment_can_switch_drafts(monkeypatch):
         s, _ = make("trainer", "sunil_angry", FakeLLM())
         seen[s.experiment["arm"]] = s.speculate
     assert seen == {"A": False, "B": True}
+
+
+def test_caller_emotion_cues():
+    from app.pipeline.session import caller_emotion
+    assert caller_emotion("यार कितनी बार कॉल करोगे, फालतू में परेशान मत करो") == "annoyed"
+    assert caller_emotion("मुझे समझ नहीं आया, BuyLead का मतलब क्या है?") == "confused"
+    assert caller_emotion("जल्दी बोलिए, मेरे पास टाइम नहीं है") == "rushed"
+    assert caller_emotion("अरे वाह, ये तो बढ़िया है, बताइए और") == "warm"
+    assert caller_emotion("हम पीवीसी पाइप बनाते हैं, इंदौर में") is None
+    assert caller_emotion("ठीक है", tracker_sentiment="angry") == "annoyed"      # tracker as backup
+
+
+def test_pitch_agent_adapts_to_annoyed_caller():
+    async def run():
+        llm = FakeLLM("माफ़ कीजिए, आपका समय लिया। बस एक मिनट?")
+        s, sent = make("seller_pitch", "Ramesh ji", llm)
+        s.tts.pace = 1.3                                        # a cloud voice with a pace setting
+        s.state = "listening"
+        await say(s, "यार कितनी बार कॉल करोगे, फालतू परेशान मत करो")
+        assert any("CALLER MOOD: annoyed" in m["content"] for m in llm.calls[-1])
+        assert s.tts.streams[-1].pace == 1.2                     # calmer, slower voice
+        ev = [d for d in sent if d.get("type") == "event" and d.get("kind") == "caller_emotion"]
+        assert ev and "annoyed" in ev[-1]["detail"]
+        await asyncio.sleep(0.9)                                # a new turn, not a continuation (gap 0.8 s)
+        s.state = "listening"
+        await say(s, "अच्छा ठीक है, बताइए बढ़िया क्या है आपके प्लान में")
+        assert s.caller_emotion == "warm" and s.tts.streams[-1].pace == 1.34
+    asyncio.run(run())
