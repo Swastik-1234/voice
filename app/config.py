@@ -108,6 +108,7 @@ class Settings:
     tt: TurnTaking = field(default_factory=TurnTaking)
     silence_timeout_s: float = float(os.getenv("SILENCE_TIMEOUT_S", "9"))    # caller silent -> check in, then close
     max_call_s: float = float(os.getenv("MAX_CALL_S", "600"))               # 10 min hard stop (Vapi default)
+    llm_hedge_s: float = float(os.getenv("LLM_HEDGE_S", "0.9"))   # talker silent this long -> race the next model (0 = off)
     speculate: bool = os.getenv("SPECULATE", "0") == "1"   # speculative reply drafts (measured: no gain, see session)
 
     calls_dir: Path = field(default_factory=lambda: ROOT / "data" / "calls")

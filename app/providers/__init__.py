@@ -32,7 +32,10 @@ def make_tts():
 def make_llm(on_fallback=None):
     """The talker: low latency, reasoning off."""
     from app.providers.llm_openai import chain
-    return chain(settings.talker, on_fallback=on_fallback)
+    llm = chain(settings.talker, on_fallback=on_fallback)
+    if settings.llm_hedge_s > 0 and llm.members[0].provider not in ("mlx", "ollama", "vllm"):
+        llm.hedge_s = settings.llm_hedge_s          # race the backup model if the first is silent this long
+    return llm
 
 
 def make_state_llm():

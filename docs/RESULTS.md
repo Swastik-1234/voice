@@ -254,6 +254,10 @@ of 14 recent calls (in one the agent ended up apologising for "network" trouble)
 Changes:
 * **Hedged Bulbul requests:** no audio 0.8 s after the text → the same text goes to a second request; whichever
   answers first plays. A 6 s stall becomes ~1.1 s; normal turns send one request (unit-tested race, both orders).
+* **Hedged LLM first token:** the talker chain waited up to 8 s on a stalled stream before falling back (live
+  first-token p99 1.3 s). If Sarvam has released no text after 0.9 s (`LLM_HEDGE_S`), Groq starts in parallel and
+  whichever produces the first phrase is spoken; errors still fall through at once. Normal turns are untouched
+  (unit-tested; two live Sarvam replies at 214 and 384 ms, no hedge).
 * **Warm voice socket:** opened when the caller starts speaking. Measured no gain when the LLM takes ≥ 200 ms (the
   cold socket opens in time); it removes connect time only when the LLM answers faster or the connect is slow. Kept:
   it is free and an idle socket still works after 40 s.

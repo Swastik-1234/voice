@@ -202,10 +202,16 @@ class ChainLLM(LLM):
         if self.on_fallback:
             await self.on_fallback(f"{m.name}: {reason}")
 
+    hedge_s: float | None = None     # voice talker: start the next member if the first gives no text by then
+
     async def stream(self, messages, **kw) -> AsyncIterator[str]:
         """The first ~15 chars are buffered so a truncated reply ("Bha" + stop) is never spoken; on an error
         or truncation BEFORE anything was released, the next member is tried."""
         members = self._available()
+        if self.hedge_s and len(members) > 1:
+            async for tok in self._hedged(members, messages, **kw):
+                yield tok
+            return
         for i, m in enumerate(members):
             last = i == len(members) - 1
             buf, released = "", False
@@ -233,6 +239,80 @@ class ChainLLM(LLM):
                 self._trip(m, reason)
             if not last:
                 await self._fell_back(m, reason[:160])
+
+    async def _hedged(self, members, messages, **kw) -> AsyncIterator[str]:
+        """Race for the first words: live first-token p99 was 1.3 s and a stalled stream waited up to 8 s before
+        falling back. If the first member has released nothing after hedge_s, the second starts in parallel;
+        whichever releases ~15 chars first is spoken and the other is cancelled. Errors still fall through."""
+        q: asyncio.Queue = asyncio.Queue()
+        tasks: dict[int, asyncio.Task] = {}
+        bufs = {0: "", 1: ""}
+        ended: set[int] = set()
+
+        async def pump(i):
+            try:
+                async for tok in members[i].stream(messages, **kw):
+                    await q.put((i, tok))
+                await q.put((i, None))
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                await q.put((i, e))
+
+        def start(i):
+            if i not in tasks and i < len(members):
+                tasks[i] = asyncio.create_task(pump(i))
+
+        start(0)
+        deadline = asyncio.get_running_loop().time() + self.hedge_s
+        winner = None
+        try:
+            while True:
+                wait = None if (winner is not None or 1 in tasks) else max(0.0, deadline - asyncio.get_running_loop().time())
+                try:
+                    i, tok = await asyncio.wait_for(q.get(), wait)
+                except asyncio.TimeoutError:
+                    await self._fell_back(members[0], f"no text after {self.hedge_s:.1f} s: hedging")
+                    start(1)
+                    continue
+                if winner is not None and i != winner:
+                    continue
+                if isinstance(tok, Exception) or tok is None:
+                    if isinstance(tok, Exception):
+                        self._trip(members[i], str(tok)[:300])
+                    if winner == i:
+                        if isinstance(tok, Exception):
+                            raise tok
+                        return
+                    if tok is None and bufs[i].strip():          # short but complete ("जी?")
+                        self.last_used = members[i].name
+                        yield bufs[i]
+                        return
+                    ended.add(i)
+                    if i == 0:
+                        start(1)
+                    if ended >= set(range(min(2, len(members)))):
+                        rest = members[2:]
+                        if not rest:
+                            raise RuntimeError("all LLMs failed")
+                        async for t in ChainLLM(rest).stream(messages, **kw):
+                            yield t
+                        return
+                    continue
+                if winner is None:
+                    bufs[i] += tok
+                    if len(bufs[i]) >= 15 or re.search(r"[.!?।]", bufs[i]):
+                        winner = i
+                        self.last_used = members[i].name
+                        for j, t in tasks.items():
+                            if j != i:
+                                t.cancel()
+                        yield bufs[i]
+                else:
+                    yield tok
+        finally:
+            for t in tasks.values():
+                t.cancel()
 
     async def _first_ok(self, fn_name: str, messages, **kw):
         err = None
