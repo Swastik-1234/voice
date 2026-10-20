@@ -103,6 +103,7 @@ class Settings:
     endpoint_silence_incomplete_ms: int = 1100  # silence after "aur...", "toh...", "500..." etc.
     endpoint_silence_confident_ms: int = 200     # the trained turn detector is sure the caller has finished
     endpoint_silence_pitch_ms: int = 500         # practice calls: the human pitches in sentences with short pauses
+    endpoint_silence_question_ms: int = 300      # ... but a finished question ("...कैसा चल रहा है?") hands over the turn
     turn_model: bool = os.getenv("TURN_MODEL", "1") == "1"
     tt: TurnTaking = field(default_factory=TurnTaking)
     silence_timeout_s: float = float(os.getenv("SILENCE_TIMEOUT_S", "9"))    # caller silent -> check in, then close
@@ -114,7 +115,8 @@ class Settings:
     access_code: str = os.getenv("ACCESS_CODE", "")             # set -> every page, API and call needs the code
     call_library: bool = os.getenv("CALL_LIBRARY", "on") == "on"  # off -> recordings/transcripts never served
     # live A/B (INDUSTRY_DESIGN P8): "<name>:<setting>=<A>|<B>", e.g. "barge:soft_pause_min_speech_ms=300|450".
-    # Each call gets arm A or B at random; Analytics compares the arms. Any TurnTaking field or silence_timeout_s.
+    # Each call gets arm A or B at random; Analytics compares the arms. Any TurnTaking field, silence_timeout_s, or
+    # speculate (early reply drafts: "drafts:speculate=0|1").
     ab_experiment: str = os.getenv("AB_EXPERIMENT", "")
     # Exotel Voicebot applet -> wss://<user>:<pass>@host/exotel/ws?mode=trainer&scenario=sunil_angry (Exotel sends
     # the credentials as Basic auth). Unset = phone endpoint off.

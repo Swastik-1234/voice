@@ -54,6 +54,8 @@ def silence_budget_ms(text: str, ctx: str = "", human_is_pitching: bool = False)
         # than usual (the detector was trained on short caller answers); only wait longer on "और…"/"तो…".
         if p is not None and p <= 0.10 or is_probably_incomplete(text):
             return settings.endpoint_silence_incomplete_ms
+        if text.rstrip().endswith("?") and p is not None and p >= 0.85:
+            return settings.endpoint_silence_question_ms     # a finished question is a clear hand-over
         return settings.endpoint_silence_pitch_ms
     if p is not None and p >= 0.85:
         return settings.endpoint_silence_confident_ms

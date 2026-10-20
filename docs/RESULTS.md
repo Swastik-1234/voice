@@ -235,3 +235,37 @@ after) turned out to be meaningless:
 
 v1 stays in use. v3 trains and tests only on `<hi-en>` rows (the code-switched rows used in §12, which align) with all
 tags stripped. Lesson: check a sample of reference/hypothesis pairs before trusting any "real speech" number.
+
+## 17. Latency: where the time goes, and what changed (2026-10-20)
+Live calls since the Sarvam recharge (112 turns, all modes): **voice-to-voice p50 1,215 ms, p90 1,982 ms, p99 5,693 ms**.
+
+| Stage (p50 / p90 / p99) | ms |
+|---|---|
+| End of turn (silence budget + Deepgram final) | 465 / 582 / 1,957 |
+| LLM first token (Sarvam-105b) | 282 / 515 / 1,290 |
+| Voice first audio (Bulbul v3) | 362 / 495 / 1,065 |
+
+Bulbul measured directly (`scripts/bench_tts_latency.py`): socket connect + config 155-300 ms, then ~310 ms to first
+audio **whatever the text length** (a 9-character clause and a 95-character pair of sentences both start at ~310 ms).
+Recent calls already sit at that floor (p50 340-410 ms). The earlier "1 s TTS p90" came from two calls on 18 Oct
+while credit was running out. What remained were **stalls**: single requests that took 5.2-6.6 s with no error, in 4
+of 14 recent calls (in one the agent ended up apologising for "network" trouble).
+
+Changes:
+* **Hedged Bulbul requests:** no audio 0.8 s after the text → the same text goes to a second request; whichever
+  answers first plays. A 6 s stall becomes ~1.1 s; normal turns send one request (unit-tested race, both orders).
+* **Warm voice socket:** opened when the caller starts speaking. Measured no gain when the LLM takes ≥ 200 ms (the
+  cold socket opens in time); it removes connect time only when the LLM answers faster or the connect is slow. Kept:
+  it is free and an idle socket still works after 40 s.
+* **Practice calls: a finished question hands over in 300 ms** instead of 500 ms (turn detector p(done) ≥ 0.85 and a
+  "?"; it gives 0.99-1.0 on trainee questions). Statements keep 500 ms, because trainees pause between sentences.
+* **Mood in the voice:** each reply's pace follows the supplier (impatient → faster and clipped, engaged → relaxed,
+  confused first-timer → slower), on top of the call's pace, which the caller can still change by asking.
+* **Early drafts** now start only on final words (interim words lacked the last word or two: 0 of 8 drafts were reused).
+  Still off by default: an offline replay could not measure it fairly (the replayed caller audio no longer matches a
+  conversation that has diverged). Measure live: `AB_EXPERIMENT=drafts:speculate=0|1` splits calls and Analytics
+  compares latency and score per arm.
+
+What would cut more: STT is the floor of the end-of-turn wait (finals ~360 ms after speech), and Bulbul's ~310 ms
+synthesis floor is the vendor's. Going well below ~800 ms would need an STT with faster finals or a
+streaming-native TTS; the guide's sub-500 ms targets assume an integrated speech-to-speech stack.

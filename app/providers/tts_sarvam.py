@@ -192,6 +192,108 @@ class SarvamTTSStream(TTSStream):
         return " ".join(words[: int(len(words) * min(1.0, seconds / self._t))])
 
 
+HEDGE_AFTER_S = 0.8     # live p50 first audio 362 ms, p99 1,065 ms; stalls of 5-6.6 s seen in 4 of 14 recent calls
+
+
+class HedgedSarvamStream(TTSStream):
+    """Bulbul occasionally stalls for seconds on one request (no error, just silence: in one call the agent ended up
+    apologising for "network" trouble). If no audio has arrived HEDGE_AFTER_S after the first text, the same text
+    goes to a second stream and whichever answers first is played; the other is cancelled. Normal turns are untouched
+    and the extra synthesis is paid for only on stalled ones."""
+
+    def __init__(self, speaker: str, pace: float):
+        self.speaker, self.pace = speaker, pace
+        self.main = SarvamTTSStream(speaker, pace)
+        self.backup: SarvamTTSStream | None = None
+        self.winner: SarvamTTSStream | None = None
+        self.texts: list[str] = []
+        self.ended = self.cancelled = self.hedged = False
+        self._backup_ready = asyncio.Event()
+        self._watch: asyncio.Task | None = None
+
+    @property
+    def error(self):
+        return (self.winner or self.main).error
+
+    @property
+    def word_timestamps(self):
+        return []
+
+    def spoken_text_until(self, seconds: float) -> str:
+        return (self.winner or self.main).spoken_text_until(seconds)
+
+    async def push_text(self, text: str) -> None:
+        self.texts.append(text)
+        if self._watch is None:
+            self._watch = asyncio.create_task(self._watchdog())
+        await self.main.push_text(text)
+        if self.backup:
+            await self.backup.push_text(text)
+
+    async def end_text(self) -> None:
+        self.ended = True
+        await self.main.end_text()
+        if self.backup:
+            await self.backup.end_text()
+
+    async def _watchdog(self):
+        await asyncio.sleep(HEDGE_AFTER_S)
+        if self.winner or self.cancelled or self.main.error:
+            return
+        self.hedged = True
+        log.warning("bulbul: no audio %.1f s after the text, hedging with a second request", HEDGE_AFTER_S)
+        b = SarvamTTSStream(self.speaker, self.pace)
+        for t in self.texts:
+            await b.push_text(t)
+        if self.ended:
+            await b.end_text()
+        self.backup = b
+        self._backup_ready.set()
+
+    async def audio(self):
+        ready = asyncio.create_task(self._backup_ready.wait())
+        gets = {self.main: asyncio.create_task(self.main.queue.get())}
+        first = None
+        try:
+            while first is None:
+                if self.backup and self.backup not in gets:
+                    gets[self.backup] = asyncio.create_task(self.backup.queue.get())
+                if not gets and ready.done():
+                    return                                   # both ended without audio
+                waiting = set(gets.values()) | ({ready} if not ready.done() else set())
+                done, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+                for src, t in list(gets.items()):
+                    if t in done:
+                        item = t.result()
+                        del gets[src]
+                        if item is _DONE:
+                            if src is self.main and not self.backup and not self.hedged:
+                                return                       # main failed outright: the local fallback takes over
+                            continue
+                        self.winner, first = src, item
+                        break
+        finally:
+            ready.cancel()
+            for t in gets.values():
+                t.cancel()
+        loser = self.backup if self.winner is self.main else self.main
+        if loser:
+            await loser.cancel()
+        if self.hedged:
+            log.info("bulbul hedge: %s request answered first", "backup" if self.winner is self.backup else "original")
+        yield first
+        async for chunk in self.winner.audio():
+            yield chunk
+
+    async def cancel(self) -> None:
+        self.cancelled = True
+        if self._watch:
+            self._watch.cancel()
+        await self.main.cancel()
+        if self.backup:
+            await self.backup.cancel()
+
+
 class SarvamTTS(TTS):
     out_of_credit = False
 
@@ -202,8 +304,7 @@ class SarvamTTS(TTS):
         self.pace = round(min(1.5, max(0.8, self.pace + delta)), 2)
         return self.pace
 
-    async def new_stream(self, voice_id: str, language: str = "hi") -> SarvamTTSStream:
+    async def new_stream(self, voice_id: str, language: str = "hi", pace: float | None = None) -> SarvamTTSStream:
         # "<bulbul speaker>:<fallback voice id>" (per-persona voices) or a plain playbook voice id
-        if ":" in voice_id:
-            return SarvamTTSStream(voice_id.split(":", 1)[0], self.pace)
-        return SarvamTTSStream(VOICE_MAP.get(voice_id, "neha"), self.pace)
+        speaker = voice_id.split(":", 1)[0] if ":" in voice_id else VOICE_MAP.get(voice_id, "neha")
+        return HedgedSarvamStream(speaker, pace or self.pace)

@@ -100,7 +100,9 @@ async def main(mode: str, scenario: str | None, barge: bool, url: str, noisy: bo
     room = Room(noisy, bg)
 
     state = {"s": "thinking", "agent_turns": 0, "done": False}
-    async with connect(url, max_size=None) as ws:
+    from app.config import settings
+    cookie = {"Cookie": f"access={settings.access_code}"} if settings.access_code else None   # ACCESS_CODE set
+    async with connect(url, max_size=None, additional_headers=cookie) as ws:
         await ws.send(json.dumps({"type": "start", "mode": mode, "scenario": scenario, "source": "simulator"}))
 
         async def reader():

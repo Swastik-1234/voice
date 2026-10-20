@@ -145,6 +145,7 @@ class TurnMetrics:
     overlap: bool = False           # caller spoke during the agent's turn; excluded from latency stats
     speculative: bool = False       # the reply was already being generated before the turn was committed
     ftr_ms: float | None = None     # Finalize sent -> final transcript (SquadStack's "FTR" latency)
+    warm_voice: bool = False        # the reply used the TTS socket opened while the caller was talking
 
 
 @dataclass
@@ -156,6 +157,23 @@ class TranscriptEntry:
     asr_confidence: float | None = None
     interrupted: bool = False
     words: list = field(default_factory=list)
+
+
+# Mood in the voice (the guide's "emotional intelligence" step, with the one control Bulbul documents: pace).
+# A supplier who is running out of patience talks faster and clipped; an engaged one relaxes; a confused first-timer
+# speaks slowly. Offsets on top of the call's pace (which the caller can still change by asking).
+ARCHETYPE_PACE = {"busy": 0.08, "angry": 0.06, "price": 0.0, "confused": -0.10, "curious": 0.02}
+WARM_MAX_S = 30.0       # an idle Bulbul socket was still fine after 40 s
+
+
+def mood_pace(base: float, archetype: str | None, slots: dict) -> float:
+    p = base + ARCHETYPE_PACE.get(archetype or "", 0.0)
+    patience, interest = slots.get("patience"), slots.get("interest")
+    if isinstance(patience, (int, float)) and patience < 35:
+        p += 0.10
+    if isinstance(interest, (int, float)) and interest >= 65:
+        p -= 0.04
+    return round(min(1.5, max(0.85, p)), 2)
 
 
 def parse_experiment(spec: str) -> dict | None:
@@ -177,6 +195,7 @@ class CallSession:
         self.tt = dataclasses.replace(settings.tt, **{k: v for k, v in pb.plan.items() if k in tt_fields})
         self.silence_timeout_s = pb.plan.get("silence_timeout_s", settings.silence_timeout_s)
         self.max_call_s = pb.plan.get("max_call_s", settings.max_call_s)
+        self.speculate = settings.speculate
         self.experiment = parse_experiment(settings.ab_experiment)
         if self.experiment:
             import random
@@ -187,6 +206,8 @@ class CallSession:
                 self.tt = dataclasses.replace(self.tt, **{ex["setting"]: type(getattr(self.tt, ex["setting"]))(ex["value"])})
             elif ex["setting"] == "silence_timeout_s":
                 self.silence_timeout_s = float(ex["value"])
+            elif ex["setting"] == "speculate":                   # early reply drafts on/off, measured live
+                self.speculate = str(ex["value"]).strip().lower() in ("1", "true", "on")
             else:                                       # unknown setting: no fake A/B results
                 log.warning("AB_EXPERIMENT setting %r is not a TurnTaking field or silence_timeout_s: ignored", ex["setting"])
                 self.experiment = None
@@ -317,6 +338,9 @@ class CallSession:
             self.reply_task.cancel()
         if self.spec:
             self.spec["task"].cancel()
+        if getattr(self, "_warm", None):
+            await self._warm["stream"].cancel()
+            self._warm = None
         if self._turn_loop:
             self._turn_loop.cancel()
         await self.stt.close()
@@ -349,6 +373,7 @@ class CallSession:
                 self.last_voice = t
                 if not self.in_speech and self.speech_run_ms >= self.tt.vad_speech_start_ms:
                     self.in_speech = True
+                    self._open_warm_voice()
                     self.user_segments.append([t - self.speech_run_ms / 1000, t])
                     if self.turn_start is None:
                         self.turn_start = t - self.speech_run_ms / 1000
@@ -803,7 +828,12 @@ class CallSession:
         # Measured (2 sim calls): 8 drafts, 0 reused. Drafts start in mid-sentence pauses and the caller continues;
         # at the true end the last words arrive 0.3-0.4 s after speech, when the silence window has already elapsed.
         # Turn-end latency is bound by STT delivery, not the LLM, so this is off by default (SPECULATE=1 to try).
-        if not settings.speculate or self._student() or budget < 350 or silence_ms < 150 or self.in_speech:
+        if not self.speculate or self._student() or budget < 350 or silence_ms < 150 or self.in_speech:
+            return
+        if self.interim:
+            # draft only on FINAL words: interim text still lacked the last word or two, so drafts never matched the
+            # committed turn (0 of 8 reused). Finals arrive ~360 ms after speech (Finalize at 200 ms + FTR ~160 ms),
+            # inside a 400-500 ms budget: the draft gets a 50-150 ms head start on the LLM.
             return
         if FASTER.search(text) or SLOWER.search(text) or HANGUP.search(text) or ABUSE.search(text):
             return
@@ -857,6 +887,47 @@ class CallSession:
         recent = [_norm_text(x["content"]) for x in self.history if x["role"] == "assistant"][-2:]
         return any(r and fuzz.partial_ratio(a, r) >= 88 for r in recent)
 
+    def _voice_pace(self) -> float | None:
+        base = getattr(self.tts, "pace", None)
+        if base is None:
+            return None
+        if self.pb.id != "trainer":
+            return base
+        return mood_pace(base, self.pb.context.get("archetype"), self.pb.slots)
+
+    def _open_warm_voice(self):
+        """The caller started talking: open the next reply's TTS socket now. Connect + config is 160-300 ms; opened
+        at reply time it was on the critical path whenever the LLM answered first (TTS first-audio p90 1,015 ms)."""
+        if getattr(self, "_warm", None) or self.ended:
+            return
+        pace = self._voice_pace()
+
+        async def run():
+            try:
+                stream = await self.tts.new_stream(self.pb.voice_id, "hi", pace=pace)
+                self._warm = {"stream": stream, "pace": pace, "t": time.monotonic()}
+            except Exception as e:
+                log.warning("warm TTS open failed: %s", e)
+        self._warm = {"pending": asyncio.create_task(run())}
+
+    async def _take_voice(self, m: TurnMetrics):
+        """The warm socket if it matches this reply's pace and is fresh, else a new one."""
+        pace, w, self._warm = self._voice_pace(), getattr(self, "_warm", None), None
+        if w and "pending" in w:
+            try:
+                await asyncio.wait_for(asyncio.shield(w["pending"]), 0.05)
+            except Exception:
+                pass
+            w, self._warm = getattr(self, "_warm", None), None
+            if w and "pending" in w:
+                w = None
+        if w and w.get("pace") == pace and time.monotonic() - w["t"] < WARM_MAX_S:
+            m.warm_voice = True
+            return w["stream"]
+        if w:
+            await w["stream"].cancel()
+        return await self.tts.new_stream(self.pb.voice_id, "hi", pace=pace)
+
     def _persona_violation(self, phrase: str) -> str | None:
         """Practice calls: the supplier is about to break character, coach the trainee, or offer the meeting itself
         (the same rules that filter the persona training data)."""
@@ -883,7 +954,7 @@ class CallSession:
                 if isinstance(x, Exception):
                     raise x
                 yield x
-        self.tts_stream = await self.tts.new_stream(self.pb.voice_id, "hi")
+        self.tts_stream = await self._take_voice(m)
         audio_task = asyncio.create_task(self._pump_audio(self.tts_stream, m, t_last_voice))
         full, buf, first_tok, first_push = "", "", None, None
         rest, pushed_first, guarded, repeated, violated = "", False, None, False, None

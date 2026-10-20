@@ -78,11 +78,15 @@ class FallbackTTS(TTS):
     def set_pace(self, delta: float) -> float:
         fn = getattr(self.cloud, "set_pace", None)
         return fn(delta) if fn else 1.0
-    async def new_stream(self, voice_id: str, language: str = "hi") -> FallbackTTSStream:
+    @property
+    def pace(self) -> float | None:
+        return getattr(self.cloud, "pace", None)
+
+    async def new_stream(self, voice_id: str, language: str = "hi", pace: float | None = None) -> FallbackTTSStream:
         primary = None
         if not type(self.cloud).out_of_credit:
             try:
-                primary = await self.cloud.new_stream(voice_id, language)
+                primary = await self.cloud.new_stream(voice_id, language, pace=pace)
             except Exception as e:
                 log.warning("cloud TTS unavailable: %s", e)
         return FallbackTTSStream(self, primary, voice_id, language)

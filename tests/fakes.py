@@ -66,7 +66,8 @@ class FakeTTS(TTS):
     def __init__(self):
         self.streams = []
 
-    async def new_stream(self, voice_id, language="hi"):
+    async def new_stream(self, voice_id, language="hi", pace=None):
         s = FakeTTSStream()
+        s.pace = pace
         self.streams.append(s)
         return s

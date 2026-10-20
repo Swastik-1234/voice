@@ -27,3 +27,12 @@ def test_trim_lead():
     x = np.concatenate([np.zeros(int(SR * 0.25), np.int16), tone(200)])
     y = np.frombuffer(trim_lead(x.tobytes(), SR), np.int16)
     assert len(x) - len(y) >= int(SR * 0.2)
+
+
+def test_practice_call_question_hands_over_faster():
+    from app.config import settings
+    from app.pipeline.turn import silence_budget_ms
+    q = silence_budget_ms("सर, आपका बिज़नेस कैसा चल रहा है?", "हाँ बोलो", human_is_pitching=True)
+    st = silence_budget_ms("हमारे बेसिक प्लान में तीस बायलीड्स मिलती हैं", "हाँ बोलो", human_is_pitching=True)
+    assert st == settings.endpoint_silence_pitch_ms
+    assert q == settings.endpoint_silence_question_ms                     # detector: p(done) 1.0 on this question

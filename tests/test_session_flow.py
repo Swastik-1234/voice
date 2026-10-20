@@ -130,3 +130,33 @@ def test_ab_experiment_assigns_an_arm(monkeypatch):
     assert arms == {"A", "B"}
     monkeypatch.setattr(settings, "ab_experiment", "x:not_a_setting=1|2")
     assert make("buyer_qualification", "PVC Pipe", FakeLLM())[0].experiment is None
+
+
+def test_mood_changes_voice_pace():
+    from app.pipeline.session import mood_pace
+    calm = mood_pace(1.2, "angry", {"patience": 70, "interest": 25})
+    fed_up = mood_pace(1.2, "angry", {"patience": 20, "interest": 10})
+    assert fed_up > calm > 1.2                               # angry talks a bit faster, faster still when fed up
+    assert mood_pace(1.2, "confused", {"patience": 70, "interest": 30}) < 1.2
+    assert mood_pace(1.45, "busy", {"patience": 10}) == 1.5   # clamped
+
+
+def test_reply_uses_warm_voice_stream():
+    async def run():
+        s, sent = make("trainer", "sunil_angry", FakeLLM("हाँ बोलो, क्या है?"))
+        s.state = "listening"
+        s._open_warm_voice()                                  # the trainee started talking
+        await asyncio.sleep(0)
+        await say(s, "नमस्ते सर, आपका बिज़नेस कैसा चल रहा है?")
+        assert s.metrics[-1].warm_voice
+    asyncio.run(run())
+
+
+def test_ab_experiment_can_switch_drafts(monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, "ab_experiment", "drafts:speculate=0|1")
+    seen = {}
+    for _ in range(30):
+        s, _ = make("trainer", "sunil_angry", FakeLLM())
+        seen[s.experiment["arm"]] = s.speculate
+    assert seen == {"A": False, "B": True}

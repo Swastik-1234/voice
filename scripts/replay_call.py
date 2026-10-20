@@ -44,7 +44,11 @@ async def main(a):
     async def send_audio(b):
         agent_audio[0] += len(b) / 2 / 24000
 
-    tts = make_tts()
+    if a.fake_tts:                      # measure turn-taking/LLM timing only: instant voice, no TTS credit
+        from tests.fakes import FakeTTS
+        tts = FakeTTS()
+    else:
+        tts = make_tts()
     s = CallSession(pb, make_stt_factory(), tts, make_llm(), send_json, send_audio, state_llm=make_state_llm())
     s.source = "simulator"
     await s.start()
@@ -60,10 +64,16 @@ async def main(a):
     print("\nturn metrics:")
     for m in s.metrics:
         print("  ", m.__dict__)
+    ok = [m for m in s.metrics if not m.overlap]
+    med = lambda v: sorted(v)[len(v) // 2] if v else None
+    print(f"\nSUMMARY turns={len(ok)} drafts started={s.spec_started} reused={s.spec_hits} "
+          f"endpoint p50={med([m.endpoint_ms for m in ok])} llm_ttft p50={med([m.llm_ttft_ms for m in ok])} "
+          f"(reused turns ttft: {[m.llm_ttft_ms for m in ok if m.speculative]})")
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("wav")
     ap.add_argument("--seconds", type=float, default=60)
+    ap.add_argument("--fake-tts", action="store_true")
     asyncio.run(main(ap.parse_args()))
