@@ -91,36 +91,86 @@ def chat(convs, sp):
     return res
 
 
-dialogs = [{"spec": s, "turns": [{"role": "assistant", "content": s["opening"]}], "persona_raw": [], "done": False,
-            "outcome": "ongoing"} for s in specs]
+from difflib import SequenceMatcher  # noqa: E402
+
+HINT_PREFIX = "[CALL STATE - private, never read aloud]"
+WRAP = "\nWRAP UP: you need to leave soon. End naturally in this reply or the next one."   # the live app's own hint
+
+
+def similar(a, b):
+    return bool(a and b) and SequenceMatcher(None, a, b).ratio() > 0.85
+
+
+def parse_json(text):
+    m = re.search(r"\{.*\}", text, re.S)
+    try:
+        return json.loads(m.group(0)) if m else {}
+    except Exception:
+        return {}
+
+
+def regen_repeats(items, convs, outs, prev_of, sp_hot):
+    """Resample (once, hotter) any output that nearly repeats the same speaker's previous line."""
+    redo = [i for i, o in enumerate(outs) if similar(TAG.sub("", o).strip(), prev_of(items[i]))]
+    if redo:
+        for i, o in zip(redo, chat([convs[i] for i in redo], sp_hot)):
+            outs[i] = o
+    return outs, len(redo)
+
+
+dialogs = [{"spec": s, "turns": [{"role": "assistant", "content": s["opening"]}], "persona_raw": [], "hints": [],
+            "slots": dict(s.get("slots0") or {}), "done": False, "outcome": "ongoing"} for s in specs]
 MAX_TRAINEE_TURNS = 10
+TRACK = (SamplingParams(temperature=0.0, max_tokens=400) if BACKEND == "vllm" else {"temperature": 0.01})
+HOT_P = (SamplingParams(temperature=1.0, top_p=0.95, max_tokens=140) if BACKEND == "vllm" else {"temperature": 1.0, "top_p": 0.95})
+redone = {"trainee": 0, "persona": 0}
+last = lambda d, role: next((t["content"] for t in reversed(d["turns"]) if t["role"] == role), "")
 for step in range(MAX_TRAINEE_TURNS):
     active = [d for d in dialogs if not d["done"]]
     if not active:
         break
-    # trainee speaks (sees the supplier as "user")
+    # 1. trainee speaks (sees the supplier as "user")
     convs = [[{"role": "system", "content": d["spec"]["trainee_system"]}] +
              [{"role": "user" if t["role"] == "assistant" else "assistant", "content": t["content"]} for t in d["turns"]]
              for d in active]
-    for d, said in zip(active, chat(convs, TRAINEE)):
+    outs, n = regen_repeats(active, convs, chat(convs, TRAINEE), lambda d: last(d, "user"), HOT_P)
+    redone["trainee"] += n
+    for d, said in zip(active, outs):
         if not said or "[[BYE]]" in said:
             d["done"] = True
             continue
         d["turns"].append({"role": "user", "content": said})
     active = [d for d in active if not d["done"]]
-    # persona replies, in the on-device student format: hint folded into the trainee's latest turn
+    # 2. the live mood tracker updates interest / patience / what was uncovered
+    tconvs = []
+    for d in active:
+        convo = "\n".join(f"{t['role'].upper()}: {t['content']}" for t in d["turns"][-8:])
+        tconvs.append([{"role": "system", "content": d["spec"]["tracker_system"]},
+                       {"role": "user", "content": f"Current JSON: {json.dumps(d['slots'], ensure_ascii=False)}\n\n"
+                                                   f"Conversation:\n{convo}"}])
+    for d, out in zip(active, chat(tconvs, TRACK) if tconvs else []):
+        for k, v in (parse_json(out).get("slots") or {}).items():
+            if k in d["slots"] and k != "outcome" and v not in (None, "", [], {}):
+                d["slots"][k] = v
+    # 3. persona replies, in the on-device student format: hint (current mood) folded into the latest trainee turn
     convs = []
     for d in active:
+        hint = f"{HINT_PREFIX}\nCALL STATE (live, private): {json.dumps(d['slots'], ensure_ascii=False)}"
+        if step >= MAX_TRAINEE_TURNS - 3:
+            hint += WRAP
+        d["hints"].append(hint)
         msgs = [{"role": "system", "content": d["spec"]["system"]}]
         for k, t in enumerate(d["turns"]):
             if t["role"] == "user" and k == len(d["turns"]) - 1:
-                msgs.append({"role": "user", "content": d["spec"]["hint"] + HINT_PREFIX_TURN + t["content"]})
+                msgs.append({"role": "user", "content": hint + HINT_PREFIX_TURN + t["content"]})
             elif t["role"] == "user":
                 msgs.append({"role": "user", "content": "[CALLER]: " + t["content"]})
             else:
                 msgs.append(dict(t))
         convs.append(msgs)
-    for d, reply in zip(active, chat(convs, PERSONA)):
+    outs, n = regen_repeats(active, convs, chat(convs, PERSONA), lambda d: last(d, "assistant"), HOT_P)
+    redone["persona"] += n
+    for d, reply in zip(active, outs):
         d["persona_raw"].append(reply)
         tags = TAG.findall(reply)
         spoken = TAG.sub("", reply).strip()
@@ -128,13 +178,15 @@ for step in range(MAX_TRAINEE_TURNS):
         if tags and (tags[0] == "MEETING_BOOKED" or not spoken.endswith("?")):
             d["done"] = True
             d["outcome"] = {"MEETING_BOOKED": "meeting_booked", "FOLLOW_UP": "follow_up"}.get(tags[0], "hung_up")
-    print(f"step {step}: {len([d for d in dialogs if not d['done']])} active  {time.time() - t0:.0f}s", flush=True)
+    print(f"step {step}: {len([d for d in dialogs if not d['done']])} active, resampled {redone}  {time.time() - t0:.0f}s",
+          flush=True)
 
 with open("/kaggle/working/dialogues.jsonl", "w") as f:
     for d in dialogs:
         s = d["spec"]
         f.write(json.dumps({"id": s["id"], "teacher": TEACHER, "archetype": s["archetype"], "level": s["level"], "turns": d["turns"],
-                            "outcome": d["outcome"], "persona_raw": d["persona_raw"]}, ensure_ascii=False) + "\n")
+                            "outcome": d["outcome"], "persona_raw": d["persona_raw"],
+                            "hints": d["hints"], "final_slots": d["slots"]}, ensure_ascii=False) + "\n")
 from collections import Counter  # noqa: E402
 print("outcomes by level:", {lv: Counter(d["outcome"] for d in dialogs if d["spec"]["level"] == lv) for lv in ("expert", "strong", "weak")})
 print(f"done in {(time.time() - t0) / 60:.1f} min")

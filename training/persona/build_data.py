@@ -17,6 +17,7 @@ import json
 import random
 import re
 from collections import Counter
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from app.agent import state as call_state
@@ -45,14 +46,16 @@ LONG_LINES = ["देखो भाई, मेरा काम बहुत प�
 def rows_for(dialog: dict, spec: dict):
     """(messages-so-far, persona reply, turn index, trainee text so far) for every persona turn after the opening."""
     history = [{"role": "system", "content": spec["system"]}, {"role": "assistant", "content": dialog["turns"][0]["content"]}]
-    hint = spec["hint"].split("\n", 1)[1] if spec["hint"].startswith(call_state.HINT_PREFIX) else spec["hint"]
+    strip = lambda h: h.split("\n", 1)[1] if h.startswith(call_state.HINT_PREFIX) else h
+    hints = [strip(h) for h in dialog.get("hints") or []]          # the mood the persona actually saw, per turn
+    static = strip(spec["hint"])
     trainee_so_far, k, raw = "", 0, dialog.get("persona_raw", [])
     for t in dialog["turns"][1:]:
         if t["role"] == "user":
             history.append({"role": "user", "content": t["content"]})
             trainee_so_far += " " + t["content"]
             continue
-        prompt = call_state.build_messages(history, hint, student=True)
+        prompt = call_state.build_messages(history, hints[k] if k < len(hints) else static, student=True)
         reply = raw[k] if k < len(raw) else t["content"]   # raw keeps the [[TAG]] the model emitted
         yield prompt, reply.strip(), k, trainee_so_far
         history.append({"role": "assistant", "content": t["content"]})
@@ -77,6 +80,9 @@ def main():
         stats["dialogs_kept"] += 1
         for prompt, reply, k, trainee in rows_for(d, spec):
             v = persona_violations(reply, k, trainee)
+            prev = next((m["content"] for m in reversed(prompt) if m["role"] == "assistant"), "")
+            if prev and SequenceMatcher(None, TAG.sub("", reply).strip(), prev).ratio() > 0.85:
+                v.append("repeats_previous")
             for x in v:
                 stats["viol_" + x] += 1
             if v or not reply:
@@ -97,9 +103,8 @@ def main():
     write("sft_val.jsonl", [r for r in sft if r["dialog"] in val_ids])
     write("dpo_pairs.jsonl", [p for p in pairs if p["dialog"] not in val_ids])
     write("dpo_val.jsonl", [p for p in pairs if p["dialog"] in val_ids])
-    stats.update({"sft_rows": len(sft), "dpo_pairs": len(pairs),
-                  "outcomes": dict(Counter((d["level"], d["outcome"]) for d in dialogs).most_common())})
-    stats["outcomes"] = {f"{a}/{b}": n for (a, b), n in Counter((d["level"], d["outcome"]) for d in dialogs).items()}
+    stats = {**stats, "sft_rows": len(sft), "dpo_pairs": len(pairs),        # (a Counter can't hold the dict below)
+             "outcomes": {f"{a}/{b}": n for (a, b), n in Counter((d["level"], d["outcome"]) for d in dialogs).items()}}
     (OUT / "stats.json").write_text(json.dumps(stats, ensure_ascii=False, indent=1))
     print(json.dumps(stats, ensure_ascii=False, indent=1))
 

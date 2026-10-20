@@ -38,8 +38,15 @@ def main(a):
         trainee = (TRAINEE[level] + f"\n\nPLAN FACTS: {plan_text()}\n\nYou are calling {persona['name']} "
                    f"({persona['public']}). Speak Hinglish in Roman script, like a phone call. Output only what you say. "
                    "If the supplier has clearly ended the call, reply exactly [[BYE]].")
+        # the live mood tracker's own prompt: generation updates interest/patience after every trainee turn, exactly
+        # as the app does (with a frozen mood the teacher looped: 40% of lines repeated the previous one)
+        tracker = (call_state._UPDATE_INSTRUCTIONS["trainer"] +
+                   f"\nPersona hidden info for scoring: {json.dumps(persona['hidden'], ensure_ascii=False)}"
+                   '\nReturn JSON: {"slots": {...all fields...}, "understanding_confidence": 0-1, '
+                   '"needs_human": bool, "sentiment": "positive|neutral|negative|angry"}')
         rows.append({"id": i, "archetype": kind, "level": level, "persona": persona, "system": pb.system_prompt(),
-                     "opening": opening, "hint": f"{call_state.HINT_PREFIX}\n{hint}", "trainee_system": trainee})
+                     "opening": opening, "hint": f"{call_state.HINT_PREFIX}\n{hint}", "trainee_system": trainee,
+                     "tracker_system": tracker, "slots0": dict(pb.slots)})
     with open(out / "specs.jsonl", "w") as f:
         for r in rows:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
