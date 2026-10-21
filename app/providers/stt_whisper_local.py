@@ -23,6 +23,12 @@ log = logging.getLogger("stt.whisper_local")
 SR = 16000
 # MLX GPU streams are per-thread: run every decode (and the startup warm-up) on ONE dedicated thread
 MLX_THREAD = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlx-whisper")
+# Live on-device calls heard nothing: 0.3-0.5 s noise blips each became a 2.5 s decode (junk like "96", "Thank you")
+# and queued ahead of the caller's real words, which then arrived ~15 s late.
+MIN_SEG_S = 0.5
+END_SILENCE_MS = 450
+WORD_TIMESTAMPS = False
+MAX_SEG_S = 10.0          # never let one segment swallow a whole call
 
 
 class WhisperLocalSTT(STTStream):
@@ -35,6 +41,8 @@ class WhisperLocalSTT(STTStream):
         self.seg_start = 0.0                   # audio-clock time of the segment start
         self.audio_s = 0.0
         self.silence_ms = 0
+        self.speech_run_ms = 0
+        self.recent = np.zeros(0, np.float32)     # last second of audio (lead-in for a new segment)
         self.in_speech = False
         self.last_interim_at = 0.0
         self.lock = asyncio.Lock()
@@ -45,12 +53,14 @@ class WhisperLocalSTT(STTStream):
 
     def _decode(self, audio: np.ndarray) -> dict:
         import mlx_whisper
+        # word timestamps cost 2.5x (1.7 s clip: 2.5 s vs 1.0 s on an M4): off by default, the session then uses the
+        # plain transcript (only the near-field word gate loses its input)
         return mlx_whisper.transcribe(audio, path_or_hf_repo=self.model, language="hi", task="transcribe",
-                                      word_timestamps=True, initial_prompt=self.prompt or None,
+                                      word_timestamps=WORD_TIMESTAMPS, initial_prompt=self.prompt or None,
                                       condition_on_previous_text=False, fp16=True)
 
     async def _emit(self, final: bool):
-        if len(self.seg) < SR * 0.3:
+        if len(self.seg) < SR * MIN_SEG_S:          # a blip (cough, click, noise): never worth a decode
             if final:
                 self.seg = np.zeros(0, np.float32)
             return
@@ -75,18 +85,28 @@ class WhisperLocalSTT(STTStream):
     async def send_audio(self, pcm16: bytes) -> None:
         x = np.frombuffer(pcm16, np.int16).astype(np.float32) / 32768.0
         probs = self.vad.process(pcm16)
-        speech = any(p >= settings.vad_threshold for p in probs)
+        chunk_ms = int(len(x) / SR * 1000)
+        # hysteresis, like the session's VAD: speech must run >= 96 ms to count, so isolated noise frames (fan,
+        # clicks) neither start a segment nor reset the pause timer (a noisy mic kept one segment open all call)
+        if any(p >= settings.vad_threshold for p in probs):
+            self.speech_run_ms += chunk_ms
+        else:
+            self.speech_run_ms = 0
+        speech = self.speech_run_ms >= 96
         if speech:
             if not self.in_speech and len(self.seg) == 0:
-                self.seg_start = self.audio_s
+                self.seg_start = self.audio_s - self.speech_run_ms / 1000
+                back = int(SR * self.speech_run_ms / 1000)
+                self.seg = self.recent[-back:].copy() if back else self.seg     # include the speech-run lead-in
             self.in_speech, self.silence_ms = True, 0
         elif self.in_speech:
-            self.silence_ms += int(len(x) / SR * 1000)
+            self.silence_ms += chunk_ms
         if self.in_speech:
             self.seg = np.concatenate([self.seg, x])
+        self.recent = np.concatenate([self.recent, x])[-SR:]
         self.audio_s += len(x) / SR
-        if self.in_speech and self.silence_ms >= 350:            # pause -> final for this segment
-            self.in_speech = False
+        if self.in_speech and (self.silence_ms >= END_SILENCE_MS or len(self.seg) >= SR * MAX_SEG_S):
+            self.in_speech = False                            # pause (or a very long segment) -> final
             asyncio.create_task(self._emit(final=True))
         elif settings.whisper_interim and self.in_speech and self.audio_s - self.last_interim_at >= 0.8 \
                 and not self.lock.locked():
