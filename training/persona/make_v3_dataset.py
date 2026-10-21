@@ -23,6 +23,11 @@ def main():
     val = [keep(r) for r in agent_va] + [keep(r) for r in pers_va][:60]
     pairs = [{k: p[k] for k in ("prompt", "chosen", "rejected")} for p in read("data/persona_train/dpo_pairs.jsonl")] + \
             [{k: p[k] for k in ("prompt", "chosen", "rejected")} for p in read("data/dpo_v2/dpo_pairs.jsonl")]
+    agent_pairs = [{k: p[k] for k in ("prompt", "chosen", "rejected")} for p in read("data/dpo_v2/dpo_pairs.jsonl")]
+    persona_pairs = [p for p in pairs if p not in agent_pairs]
+    rng.shuffle(persona_pairs)
+    # GPU budget (Kaggle T4): ~2,000 pairs x 1 epoch fits in about an hour; all agent pairs kept
+    pairs = agent_pairs + persona_pairs[: max(0, 2000 - len(agent_pairs))]
     rng.shuffle(pairs)
     OUT.mkdir(parents=True, exist_ok=True)
     for name, rows in (("sft_train", train), ("sft_val", val), ("dpo_pairs", pairs)):

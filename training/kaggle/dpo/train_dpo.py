@@ -53,7 +53,7 @@ trainer = DPOTrainer(
         # learning to push both down (a known DPO failure) -> stop. Accuracy alone can look great on broken models,
         # so the real check stays the end-to-end gym run.
         beta=float(os.getenv("DPO_BETA", "0.1")), learning_rate=float(os.getenv("DPO_LR", "1e-5")),
-        num_train_epochs=float(os.getenv("DPO_EPOCHS", "2")), max_steps=8 if QUICK else -1,
+        num_train_epochs=float(os.getenv("DPO_EPOCHS", "2" if len(rows) < 1000 else "1")), max_steps=8 if QUICK else -1,
         per_device_train_batch_size=1, gradient_accumulation_steps=8, warmup_ratio=0.1, lr_scheduler_type="cosine",
         max_length=MAX_LEN, max_prompt_length=MAX_LEN - 256, logging_steps=5, eval_strategy="steps", eval_steps=20,
         save_strategy="no",

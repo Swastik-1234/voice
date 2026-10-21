@@ -81,7 +81,7 @@ trainer = SFTTrainer(
     model=model, tokenizer=tok, train_dataset=train, eval_dataset=val,
     args=SFTConfig(
         dataset_text_field="text", max_seq_length=MAX_LEN, per_device_train_batch_size=2,
-        gradient_accumulation_steps=4, num_train_epochs=2, max_steps=10 if QUICK else -1,
+        gradient_accumulation_steps=4, num_train_epochs=2 if len(train) < 3000 else 1, max_steps=10 if QUICK else -1,
         learning_rate=2e-4, lr_scheduler_type="cosine", warmup_ratio=0.05, logging_steps=5,
         eval_strategy="epoch" if not QUICK else "no", save_strategy="no", fp16=not torch.cuda.is_bf16_supported(),
         bf16=torch.cuda.is_bf16_supported(), optim="adamw_8bit", weight_decay=0.01, seed=0, output_dir=f"{OUT}/ckpt",
