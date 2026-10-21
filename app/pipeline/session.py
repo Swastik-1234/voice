@@ -50,7 +50,9 @@ MAX_REPLY_CHARS, MAX_REPLY_SENTENCES = 110, 3
 # "speed badhaiye", "bahut dheere bol rahe ho", "aur tez": the caller controls our speaking rate (a live caller asked
 # 3 times; the agent SAID "main jaldi batati hoon" but the voice speed never changed)
 FASTER = re.compile(r"(speed|स्पीड)(\s+\S+){0,2}\s*(बढ़ा|badha|increase)|(धीरे|dheere|slow)\s*(बोल|bol)\s*(रहे|rahe|रही|rahi)|"
-                    r"(तेज़|तेज|tez|fast)\s*(बोल|bol)|और\s*तेज़?|aur\s*tez|जल्दी\s*(बोलि|बोलो)", re.I)
+                    r"(तेज़|तेज|tez|fast)\s*(बोल|bol)|और\s*तेज़?|aur\s*tez", re.I)
+# not "जल्दी बोलिए": "जल्दी बोलिए, टाइम नहीं है" means get to the point (the "rushed" mood: shorter reply and a
+# temporary speed-up), not a permanent speed change (a live call stacked both and stayed near max pace)
 SLOWER = re.compile(r"(धीरे|dheere|slow)\s*(बोलिए|बोलो|boliye|bolo|please)|(बहुत|bahut)\s*(तेज़|तेज|fast|tez)\s*(बोल|bol)", re.I)
 # Abuse: one calm warning, then a polite end (the enterprise pattern; never argue, never mirror the language)
 ABUSE = re.compile(r"(?<![\u0900-\u097F\w])(chutiya|chutiye|madarchod|bhenchod|bhosdi\w*|harami|kamina|kutt[ae]|"
@@ -356,11 +358,18 @@ class CallSession:
                               "ai_role": self.pb.ai_role, "slots": self.pb.slots})
         self._turn_loop = asyncio.create_task(self._turn_loop_fn())
         asyncio.create_task(self._prepare_fillers())
-        if getattr(self.llm, "members", None) and self.llm.members[0].provider in ("mlx", "ollama", "vllm"):
-            # on-device LLM: prefill the KV cache with the system prompt while the opening line is playing,
-            # so the first real turn only processes the caller's words (2.5 s -> ~0.7 s first token)
+        local = self._local_llm_in_play()
+        if local:
+            # our own model will (or may) answer: prefill its KV cache with the system prompt while the opening line
+            # plays, so the first real turn only processes the caller's words (measured 3.5 s -> ~0.8 s first token)
             warm = [self.history[0], {"role": "assistant", "content": self.pb.opening or "."}, {"role": "user", "content": "."}]
-            asyncio.create_task(self.llm.members[0].complete(call_state.to_student_messages(warm), max_tokens=1))
+
+            async def prefill():
+                try:
+                    await local.complete(call_state.to_student_messages(warm), max_tokens=1)
+                except Exception as e:
+                    log.info("local LLM warm-up skipped: %s", str(e)[:80])
+            asyncio.create_task(prefill())
         if self.pb.opening:
             await self._set_state("thinking")
             self.reply_task = asyncio.create_task(self._speak(self.pb.opening, metrics=None))
@@ -862,6 +871,17 @@ class CallSession:
             hints += ("\nSTUCK: the last 3 exchanges added no new information (likely a bad line or unclear audio). "
                       "Do NOT repeat the same question. Offer to continue on WhatsApp ([[WHATSAPP]]) or a human colleague.")
         return hints
+
+    def _local_llm_in_play(self):
+        """Our own (local) model if it is first in line: first in the chain, or every member before it is in
+        cooldown (e.g. Sarvam out of credit, Groq rate-limited)."""
+        members = getattr(self.llm, "members", None) or []
+        available = self.llm._available() if hasattr(self.llm, "_available") else members
+        for m in available:
+            if m.provider in ("mlx", "ollama", "vllm"):
+                return m
+            break
+        return None
 
     def _student(self) -> bool:
         return getattr(self.llm, "members", [None])[0] is not None and self.llm.members[0].provider in ("ollama", "vllm", "mlx")
