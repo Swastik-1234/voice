@@ -1,0 +1,136 @@
+"""Regression harness: run every case through the production call engine with a chosen brain, check it, report.
+
+    python -m harness.run --talker mlx:asha-student --label ours          # our fine-tuned model (local, free)
+    python -m harness.run --talker groq:qwen/qwen3.8-27b --label groq
+    python -m harness.run --talker sarvam:sarvam-105b-conversations --label sarvam   # spends Sarvam credit
+    python -m harness.run --label ours --baseline data/eval/<earlier>.json          # flags regressions
+Options: --only <id substring>, --category <name>, --state <llm spec|none> (slot tracker; slot checks need it).
+Results: data/eval/<timestamp>-<label>.json (+ printed table). The mic and the voice are fakes; everything else
+(guards, repeat check, hints, tags, emotion, persona rules) is the real code path.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+import time
+from collections import defaultdict
+from pathlib import Path
+
+sys.path.insert(0, ".")
+from app.agent.playbooks import make_playbook  # noqa: E402
+from app.config import settings  # noqa: E402
+from app.pipeline.session import CallSession  # noqa: E402
+from app.providers.base import TranscriptEvent  # noqa: E402
+from app.providers.llm_openai import chain  # noqa: E402
+from harness.cases import CASES  # noqa: E402
+from harness.checks import specific, universal  # noqa: E402
+from tests.fakes import FakeSTT, FakeTTS  # noqa: E402
+
+OUT = Path("data/eval")
+
+
+async def run_case(case: dict, talker: str, state: str) -> dict:
+    events, replies_by_turn, tags = [], [], []
+    current: list[str] = []
+
+    async def send_json(d):
+        t = d.get("type")
+        if t == "agent_text" and d.get("text"):
+            if d.get("replace") and current:
+                current[-1] = d["text"]
+            else:
+                current.append(d["text"])
+        elif t == "event":
+            events.append({"kind": d.get("kind"), "detail": d.get("detail")})
+
+    async def send_audio(b): ...
+    tts = FakeTTS()
+    tts.pace = settings.sarvam_tts_pace
+    llm = chain(talker, max_retries=3)
+    state_llm = None if state == "none" else chain(state, max_retries=3)
+    s = CallSession(make_playbook(case["mode"], case["scenario"]), lambda cb, keyterms=None: FakeSTT(cb), tts, llm,
+                    send_json, send_audio, state_llm=state_llm)
+    await s.start()
+    if s.reply_task:
+        await asyncio.wait_for(s.reply_task, 120)
+    opening = " ".join(current)
+    ttft = []
+    for text in case["turns"]:
+        current.clear()
+        while s.state != "listening" and not s.ended:
+            await s._tick()
+            await asyncio.sleep(0.02)
+            if s.reply_task and s.reply_task.done() and s.now() >= s.play_end:
+                await s._on_reply_played()
+        if s.ended:
+            break
+        await s._on_transcript(TranscriptEvent(text=text, is_final=True, confidence=0.95))
+        s.last_voice = s.now() - 2.0
+        s.last_text_change = s.now() - 2.0
+        await s._tick()
+        if s.reply_task:
+            await asyncio.wait_for(s.reply_task, 120)
+        if s._state_tasks:
+            await asyncio.gather(*list(s._state_tasks), return_exceptions=True)
+        replies_by_turn.append(" ".join(current).strip())
+        if s.metrics and s.metrics[-1].llm_ttft_ms:
+            ttft.append(s.metrics[-1].llm_ttft_ms)
+        tags += list(s.pending_tags or [])
+    await s.stop()
+    run = {"id": case["id"], "category": case["category"], "mode": case["mode"], "opening": opening,
+           "user_turns": case["turns"], "replies": replies_by_turn, "slots": dict(s.pb.slots), "tags": tags,
+           "events": [e["kind"] for e in events], "emotions": [str(e["detail"]).split(" ")[0] for e in events
+                                                               if e["kind"] == "caller_emotion"],
+           "llm_ttft_ms": ttft, "answered_by": getattr(llm, "last_used", None)}
+    run["failures"] = universal(run) + specific(run, case.get("expect") or {})
+    run["passed"] = not run["failures"]
+    return run
+
+
+async def main(a):
+    cases = [c for c in CASES if (not a.only or a.only in c["id"]) and (not a.category or c["category"] == a.category)]
+    results = []
+    for c in cases:
+        t = time.time()
+        try:
+            r = await run_case(c, a.talker, a.state)
+        except Exception as e:                      # a crash is a failed case, never a crashed harness
+            r = {"id": c["id"], "category": c["category"], "passed": False, "failures": [f"crashed: {e!r}"[:200]],
+                 "replies": [], "llm_ttft_ms": []}
+        results.append(r)
+        mark = "PASS" if r["passed"] else "FAIL"
+        print(f"{mark}  {c['id']:32s} {time.time() - t:5.1f}s  {'; '.join(r['failures'])[:150]}", flush=True)
+    by = defaultdict(lambda: [0, 0])
+    for r in results:
+        by[r["category"]][0] += r["passed"]
+        by[r["category"]][1] += 1
+    tt = sorted(x for r in results for x in r.get("llm_ttft_ms", []))
+    print(f"\n{a.label}: {sum(r['passed'] for r in results)}/{len(results)} cases passed")
+    for k, (p, n) in sorted(by.items()):
+        print(f"   {k:14s} {p}/{n}")
+    if tt:
+        print(f"   LLM first text p50 {tt[len(tt) // 2]} ms, p90 {tt[int(len(tt) * 0.9)]} ms")
+    OUT.mkdir(parents=True, exist_ok=True)
+    path = OUT / f"{time.strftime('%Y%m%d-%H%M%S')}-{a.label}.json"
+    path.write_text(json.dumps({"label": a.label, "talker": a.talker, "results": results}, ensure_ascii=False, indent=1))
+    print("saved", path)
+    if a.baseline:
+        base = {r["id"]: r["passed"] for r in json.load(open(a.baseline))["results"]}
+        worse = [r["id"] for r in results if base.get(r["id"]) and not r["passed"]]
+        better = [r["id"] for r in results if base.get(r["id"]) is False and r["passed"]]
+        print(f"vs baseline: {len(better)} fixed {better} | {len(worse)} REGRESSED {worse}")
+        if worse:
+            sys.exit(1)
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--talker", default="mlx:asha-student")
+    ap.add_argument("--state", default="groq:openai/gpt-oss-20b,groq:qwen/qwen3.8-27b")
+    ap.add_argument("--label", default="run")
+    ap.add_argument("--only")
+    ap.add_argument("--category")
+    ap.add_argument("--baseline")
+    asyncio.run(main(ap.parse_args()))
