@@ -305,3 +305,15 @@ Validity, same simulator and judge as §6 (Groq trainees and judge, rate-limited
 Fair (weak never wins, 35-point gap) but tougher on experts than Sarvam. It is now the first backup in the talker
 chain (Sarvam → our model → Groq). On-device Whisper was NOT made live: with Whisper, the 4B model and Kokoro sharing
 one laptop GPU, transcripts arrived 10-20 s late; the cloud backup keeps Deepgram for hearing.
+
+## 20. Whisper v3 vs v1 on the trainee's own voice (2026-10-22)
+v3 = LoRA on 5 h of aligned real `<hi-en>` speech + the domain clips (RESULTS §16). Same 25 recorded sentences with
+known quantities, clean and through the simulated 8 kHz μ-law phone line (training/asr/eval_phone.py `to_phone`):
+
+| | v1 (in use) | v3 |
+|---|---|---|
+| Quantity accuracy, clean / phone | **88% / 88%** | 80% / 72% |
+| Character error rate, clean / phone | 0.313 / 0.517 | **0.260 / 0.401** |
+
+v3 transcribes general speech better (CER −17% clean, −22% phone) but loses on quantities, the costliest error for
+a sales agent. v1 stays the default. Next: a v4 that mixes the real speech with more number/quantity utterances.
