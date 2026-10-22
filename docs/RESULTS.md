@@ -351,3 +351,17 @@ Policy: holding → wait up to 5 s with one short nudge after 2.2 s ("जी, �
 the WHOLE thought as one turn; "एक मिनट रुकिए" → "जी, आराम से" at once, up to 12 s; trailing "और/लेकिन/क्योंकि" is a
 safety net over the model. Harness (new pause-simulating cases): hold the floor 10/10, messy speech 10/12, no
 needless waits after the fixes. Caveat: the held-out set is generated like the training set; real-voice checks next.
+
+## 23. Turn detector on REAL pauses (Gram Vaani phone recordings, OpenSLR 118, 2026-10-23)
+training/turn/mine_real_pauses.py: pauses from the AUDIO (Silero VAD), words from Whisper word timestamps. Every gap
+>= 0.35 s between two words of one utterance that is followed by more speech is a moment a real speaker paused and
+CONTINUED, so answering there is a cut-in. Eval set, 300 recordings, 335 such moments:
+
+| | v2 | v3 |
+|---|---|---|
+| would cut in (scored DONE) | 26.6% | **14.3%** |
+
+Real mid-utterance pauses: median 0.54 s, p90 0.70 s (max 1.18 s: the corpus is cut at longer pauses, so long
+thinking pauses need longer recordings, e.g. IndicVoices). Mining with OUR fine-tuned Whisper first produced
+"turmeric turmeric…", "100 meter cement": it hallucinates its training vocabulary on general speech (news reports),
+so mining uses the base Whisper. Next: v4 trained on thousands of real pauses from the 100 h set.
