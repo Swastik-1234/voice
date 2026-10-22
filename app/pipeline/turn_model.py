@@ -10,7 +10,9 @@ from pathlib import Path
 log = logging.getLogger("turn_model")
 _MODELS = Path(__file__).resolve().parents[2] / "models"
 # v3 = 3 states (DONE / MID / HOLDING, training/turn/train_turn_v3.py); v2 = DONE vs not done
-PATH = next((p for p in (_MODELS / "turn_detector_v3.joblib", _MODELS / "turn_detector.joblib") if p.exists()),
+# v4 = v3 + real IndicVoices hesitations; on REAL speech it beats v3 on cut-ins and needless waits (RESULTS §24)
+PATH = next((p for p in (_MODELS / "turn_detector_v4.joblib", _MODELS / "turn_detector_v3.joblib",
+                         _MODELS / "turn_detector.joblib") if p.exists()),
             _MODELS / "turn_detector.joblib")
 SEP = " ||| "
 _model = None

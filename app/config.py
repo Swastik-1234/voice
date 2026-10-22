@@ -111,6 +111,7 @@ class Settings:
     endpoint_silence_incomplete_ms: int = 1100  # silence after "aur...", "toh...", "500..." etc.
     endpoint_silence_confident_ms: int = 200     # the trained turn detector is sure the caller has finished
     endpoint_silence_pitch_ms: int = 500         # practice calls: the human pitches in sentences with short pauses
+    endpoint_silence_uncertain_ms: int = 800     # the detector is unsure: real mid-sentence pauses are p99 0.77 s
     endpoint_silence_question_ms: int = 300      # ... but a finished question ("...कैसा चल रहा है?") hands over the turn
     turn_model: bool = os.getenv("TURN_MODEL", "1") == "1"
     tt: TurnTaking = field(default_factory=TurnTaking)

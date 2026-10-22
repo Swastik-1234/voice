@@ -77,6 +77,11 @@ def silence_budget_ms(text: str, ctx: str = "", human_is_pitching: bool = False)
         return settings.endpoint_silence_pitch_ms
     if p is not None and p >= 0.85:
         return settings.endpoint_silence_confident_ms
+    if p is not None and p >= 0.80:                  # v4's operating point on real speech (RESULTS §24)
+        return settings.endpoint_silence_ms
     if p is not None and p <= 0.10:
         return settings.endpoint_silence_incomplete_ms
-    return settings.endpoint_silence_incomplete_ms if is_probably_incomplete(text) else settings.endpoint_silence_ms
+    if is_probably_incomplete(text):
+        return settings.endpoint_silence_incomplete_ms
+    # unsure: real mid-sentence pauses were p50 0.54 s / p99 0.77 s (Gram Vaani phone speech), so 0.8 s covers 99%
+    return settings.endpoint_silence_uncertain_ms if p is not None else settings.endpoint_silence_ms

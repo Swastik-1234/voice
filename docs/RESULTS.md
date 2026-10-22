@@ -365,3 +365,23 @@ Real mid-utterance pauses: median 0.54 s, p90 0.70 s (max 1.18 s: the corpus is 
 thinking pauses need longer recordings, e.g. IndicVoices). Mining with OUR fine-tuned Whisper first produced
 "turmeric turmeric…", "100 meter cement": it hallucinates its training vocabulary on general speech (news reports),
 so mining uses the base Whisper. Next: v4 trained on thousands of real pauses from the 100 h set.
+
+## 24. Turn detector v4: real IndicVoices hesitations (2026-10-23)
+IndicVoices Hindi (AI4Bharat, CC BY 4.0; validation + 1 train shard, 17.8 h, 6,004 conversation segments) has human-
+annotated disfluencies (<uhh>, <umm>, <stammers>, breaths) at the place a speaker hesitated and went on: real
+"not done yet" moments. v4 = v3 data + real hesitations (HOLDING), real mid-speech breaths (MID), real conversation
+turn ends (DONE, also with their hesitations kept, so fillers INSIDE a finished thought don't trigger a wait), and
+generated finished turns with an inner filler. Tested on data it never saw: IndicVoices validation (4,902) and
+Gram Vaani paused-then-continued moments (335). Operating point p_done >= 0.8:
+
+| real speech | v3 | v4 |
+|---|---|---|
+| cut-in on real hesitations / breaths (IndicVoices) | 19.8% | **15.3%** |
+| cut-in on real pauses (Gram Vaani) | 14.3% | **7.8%** |
+| real finished turns recognised | 40.4% | **70.3%** |
+| needless holds on finished turns | 22.1% | **2.9%** |
+
+The real data exposed what generated data hid: v3 would have waited on more than half of real finished turns.
+Silence budgets now follow real pause lengths: p_done >= 0.85 → 200 ms, >= 0.8 → 400 ms, unsure → 800 ms (real mid-
+sentence pauses p99 0.77 s), clearly unfinished → 1.1 s, holding → nudge at 2.2 s / up to 5 s. Harness: hold the floor
+5/5, messy speech 5/6, no needless waits.
