@@ -131,6 +131,14 @@ def _strip_false_currency(text: str) -> str:
 # Instant acknowledgements ("latency masking"): humans answer within ~300 ms, an LLM+TTS reply takes ~1.5 s.
 # A short pre-synthesised filler in the agent's own voice fills that gap the moment the caller's turn ends.
 FILLERS = {"agent": ["जी,", "हम्म,", "अच्छा,"], "customer": ["हाँ,", "अच्छा,", "हम्म,"]}
+TAG_LINES = {   # what to SAY when a reply is only a hidden tag
+    ("agent", "HANDOFF"): "जी, बिल्कुल। मैं अभी अपने सहयोगी से आपकी बात करवाती हूँ, वो जल्दी ही आपको कॉल करेंगे।",
+    ("agent", "WHATSAPP"): "जी, मैं सारी जानकारी आपको व्हाट्सएप पर भेज देती हूँ।",
+    ("agent", "END_CALL"): "जी, समय देने के लिए धन्यवाद। नमस्ते।",
+    ("customer", "END_CALL"): "ठीक है, बाद में बात करते हैं।",
+    ("customer", "FOLLOW_UP"): "ठीक है, बाद में फ़ोन करना।",
+    ("customer", "MEETING_BOOKED"): "ठीक है, मिलते हैं।",
+}
 REPEAT_HINT = ("\nYou were about to repeat what you JUST said. Say something different that moves the conversation "
                "(react to what they said, or a new point), in a few words.")
 # leftovers of a hidden [[TAG]] the model split or mangled ("…बीते। ]]" was spoken in a live call): brackets never
@@ -1161,6 +1169,14 @@ class CallSession:
                     guarded = safe
             if guarded:
                 buf, full = guarded, (self.agent_text_now + " " + guarded).strip()
+            if not buf and not self.agent_text_now.strip():
+                # the reply was ONLY a hidden tag: never hand off / hang up / switch channel in silence (a live
+                # "मुझे इंसान से बात करनी है" got [[HANDOFF]] alone and the call ended without a word)
+                tag = next(iter(TAG_RE.findall(normalize_tags(full))), None)
+                line = TAG_LINES.get(("customer" if self.pb.ai_role == "customer" else "agent", tag))
+                if line:
+                    buf = line
+                    full = line + f" [[{tag}]]"
             if self.voice_needs_sentences:
                 buf = spoken_hindi(buf)
             if buf:

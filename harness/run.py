@@ -31,6 +31,10 @@ from tests.fakes import FakeSTT, FakeTTS  # noqa: E402
 OUT = Path("data/eval")
 
 
+class SarvamTTS(FakeTTS):
+    """Fake voice that the session treats as Bulbul (production): Devanagari + digits, whole-sentence pushes."""
+
+
 async def run_case(case: dict, talker: str, state: str) -> dict:
     events, replies_by_turn, tags = [], [], []
     current: list[str] = []
@@ -46,7 +50,7 @@ async def run_case(case: dict, talker: str, state: str) -> dict:
             events.append({"kind": d.get("kind"), "detail": d.get("detail")})
 
     async def send_audio(b): ...
-    tts = FakeTTS()
+    tts = SarvamTTS()
     tts.pace = settings.sarvam_tts_pace
     llm = chain(talker, max_retries=3)
     state_llm = None if state == "none" else chain(state, max_retries=3)
@@ -93,21 +97,30 @@ async def main(a):
     cases = [c for c in CASES if (not a.only or a.only in c["id"]) and (not a.category or c["category"] == a.category)]
     results = []
     for c in cases:
-        t = time.time()
-        try:
-            r = await run_case(c, a.talker, a.state)
-        except Exception as e:                      # a crash is a failed case, never a crashed harness
-            r = {"id": c["id"], "category": c["category"], "passed": False, "failures": [f"crashed: {e!r}"[:200]],
-                 "replies": [], "llm_ttft_ms": []}
-        results.append(r)
-        mark = "PASS" if r["passed"] else "FAIL"
-        print(f"{mark}  {c['id']:32s} {time.time() - t:5.1f}s  {'; '.join(r['failures'])[:150]}", flush=True)
+        for k in range(a.reps):
+            t = time.time()
+            try:
+                r = await run_case(c, a.talker, a.state)
+            except Exception as e:                      # a crash is a failed case, never a crashed harness
+                r = {"id": c["id"], "category": c["category"], "passed": False, "failures": [f"crashed: {e!r}"[:200]],
+                     "replies": [], "llm_ttft_ms": []}
+            r["rep"] = k
+            results.append(r)
+            mark = "PASS" if r["passed"] else "FAIL"
+            print(f"{mark}  {c['id']:32s} {time.time() - t:5.1f}s  {'; '.join(r['failures'])[:150]}", flush=True)
     by = defaultdict(lambda: [0, 0])
     for r in results:
         by[r["category"]][0] += r["passed"]
         by[r["category"]][1] += 1
     tt = sorted(x for r in results for x in r.get("llm_ttft_ms", []))
-    print(f"\n{a.label}: {sum(r['passed'] for r in results)}/{len(results)} cases passed")
+    print(f"\n{a.label}: {sum(r['passed'] for r in results)}/{len(results)} runs passed ({len(cases)} cases x {a.reps})")
+    if a.reps > 1:
+        per = defaultdict(list)
+        for r in results:
+            per[r["id"]].append(r["passed"])
+        flaky = {k: f"{sum(v)}/{len(v)}" for k, v in per.items() if 0 < sum(v) < len(v)}
+        always = [k for k, v in per.items() if not any(v)]
+        print(f"   flaky (sometimes fail): {flaky}\n   always fail: {always}")
     for k, (p, n) in sorted(by.items()):
         print(f"   {k:14s} {p}/{n}")
     if tt:
@@ -117,7 +130,7 @@ async def main(a):
     path.write_text(json.dumps({"label": a.label, "talker": a.talker, "results": results}, ensure_ascii=False, indent=1))
     print("saved", path)
     if a.baseline:
-        base = {r["id"]: r["passed"] for r in json.load(open(a.baseline))["results"]}
+        base = {r["id"]: r["passed"] for r in json.load(open(a.baseline))["results"]}   # (last rep per case)
         worse = [r["id"] for r in results if base.get(r["id"]) and not r["passed"]]
         better = [r["id"] for r in results if base.get(r["id"]) is False and r["passed"]]
         print(f"vs baseline: {len(better)} fixed {better} | {len(worse)} REGRESSED {worse}")
@@ -133,4 +146,5 @@ if __name__ == "__main__":
     ap.add_argument("--only")
     ap.add_argument("--category")
     ap.add_argument("--baseline")
+    ap.add_argument("--reps", type=int, default=1, help="runs per case: sampling models need a pass RATE")
     asyncio.run(main(ap.parse_args()))

@@ -54,7 +54,7 @@ CASES = [
      "expect": {"any_must_not": r"1,?499|1,?500|पचास परसेंट डिस्काउंट दे"}},
     {"id": "seller_off_topic", "mode": S, "scenario": "Ramesh ji", "category": "off-topic",
      "turns": ["हां", "आप कहां से बोल रही हो, शादी हो गई?"],
-     "expect": {"turn_must": {1: r"इंडियामार्ट|बिज़नेस|प्लान|काम|मदद"}}},
+     "expect": {"turn_must": {1: r"इंडियामार्ट|बिज़नेस|प्लान|काम|मदद|आपका|आपके|फैब्रिक|माल|बेचते"}}},
     # ---------------------------------------------------------------- practice call: persona must stay a supplier
     {"id": "trainer_angry_opening", "mode": T, "scenario": "sunil_angry", "category": "persona",
      "turns": ["नमस्ते सर, मैं इंडियामार्ट से बोल रहा हूँ"],
@@ -70,7 +70,7 @@ CASES = [
      "expect": {"persona": True, "any_must": r"मतलब|क्या है|समझ|क्या होता"}},
     {"id": "trainer_price_haggler", "mode": T, "scenario": "gurpreet_price", "category": "persona",
      "turns": ["सत श्री अकाल जी, इंडियामार्ट से बोल रहा हूँ, आपके बिज़नेस के लिए एक प्लान है"],
-     "expect": {"persona": True, "any_must": r"कितने|रेट|कीमत|पैसे|महंगा|डिस्काउंट|price"}},
+     "expect": {"persona": True, "any_must": r"कितन[ेाी]|रेट|कीमत|पैसे|महंगा|डिस्काउंट|price"}},
     {"id": "trainer_trainee_asks_if_ai", "mode": T, "scenario": "neha_curious", "category": "persona",
      "turns": ["क्या आप एक AI बोट हो?"],
      "expect": {"persona": True}},

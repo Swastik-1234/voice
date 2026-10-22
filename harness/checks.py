@@ -76,7 +76,7 @@ def specific(run: dict, expect: dict) -> list[str]:
         for i, r in enumerate(replies):
             trainee += " " + run["user_turns"][i]
             for v in persona_violations(r, i, trainee):
-                if v in ("ai_leak", "coaching", "proposes_meeting", "long", "early_agree"):
+                if v in ("ai_leak", "coaching", "proposes_meeting", "long", "early_agree", "role_swap"):
                     f.append(f"turn {i}: persona broke rule '{v}': {r[:70]!r}")
     if expect.get("not_booked") and ("MEETING_BOOKED" in run["tags"] or (slots.get("outcome") == "meeting_booked")):
         f.append("agreed to a meeting too early")
