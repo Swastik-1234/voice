@@ -267,3 +267,24 @@ def test_hold_request_is_acknowledged_at_once():
         await s._tick()
         assert s.reply_task is None
     asyncio.run(run())
+
+
+def test_latency_guard_fills_dead_air():
+    async def run():
+        class SlowLLM(FakeLLM):
+            async def stream(self, messages, **kw):
+                await asyncio.sleep(1.6)                      # the brain is late (backup model, slow vendor)
+                async for t in super().stream(messages, **kw):
+                    yield t
+        s, sent = make("buyer_qualification", "PVC Pipe", SlowLLM("जी, 10 किलो, सही है?"))
+        s.fillers = {"जी,": b"\x00\x01" * 2400}
+        s.state = "listening"
+        await say(s, "दस किलो चाहिए")
+        assert any(d.get("kind") == "latency_guard" for d in sent)
+    asyncio.run(run())
+
+
+def test_hold_request_only_at_the_end():
+    from app.pipeline.turn import hold_state
+    assert hold_state("एक 2nd रुकिए.", "जी, बताइए।") == "request"
+    assert hold_state("अरे रुकिए. मुझे यह चाहिए इंदौर में.", "जी, बताइए।") is None

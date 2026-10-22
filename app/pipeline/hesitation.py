@@ -27,6 +27,8 @@ HOLD_REQUESTS = ["एक मिनट", "एक मिनट रुकिए", "
                  "बताती हूं", "बताती हूँ", "देखता हूं", "देख रहा हूं", "चेक करता हूं", "चेक कर रहा हूं", "पूछ के बताता हूं",
                  "बस एक मिनट", "दो मिनट", "ek minute", "ek second", "ek sec", "rukiye", "ruko", "zara rukiye",
                  "sochne do", "soch raha hoon", "yaad karta hoon", "batata hoon", "dekhta hoon", "check karta hoon",
+                 "एक 2nd", "1 2nd", "एक sec", "1 sec", "एक second", "1 second", "एक minute", "1 minute", "एक min",
+                 "2 minute", "दो सेकंड", "बस एक सेकंड", "ek 2nd", "1 min",
                  "hold on", "one minute", "one second", "one sec", "just a second", "wait", "let me think",
                  "let me check", "give me a moment"]
 # words that, at the END of a fragment, mean the sentence continues

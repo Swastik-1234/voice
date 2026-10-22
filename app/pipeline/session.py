@@ -146,6 +146,7 @@ TAG_LINES = {   # what to SAY when a reply is only a hidden tag
     ("customer", "FOLLOW_UP"): "ठीक है, बाद में फ़ोन करना।",
     ("customer", "MEETING_BOOKED"): "ठीक है, मिलते हैं।",
 }
+LATENCY_GUARD_S = 1.2     # commit -> no reply audio yet -> play an acknowledgement so the caller never hears dead air
 REPEAT_HINT = ("\nYou were about to repeat what you JUST said. Say something different that moves the conversation "
                "(react to what they said, or a new point), in a few words.")
 # leftovers of a hidden [[TAG]] the model split or mangled ("…बीते। ]]" was spoken in a live call): brackets never
@@ -1060,6 +1061,18 @@ class CallSession:
                 yield x
         self.tts_stream = await self._take_voice(m)
         audio_task = asyncio.create_task(self._pump_audio(self.tts_stream, m, t_last_voice))
+        stream = self.tts_stream
+
+        async def latency_guard():
+            # tail latency: if no reply audio has started LATENCY_GUARD_S after the commit (backup models, a slow
+            # vendor), acknowledge now instead of leaving dead air (a live call sat 8 s in silence after "हम्म,")
+            await asyncio.sleep(LATENCY_GUARD_S)
+            if getattr(stream, "first_push", None) is None and self.tts_stream is stream and not retry:
+                await self._play_filler(m, force=True)
+                if self.filler_played:
+                    await self._event("latency_guard", detail=f"no reply audio after {LATENCY_GUARD_S:.1f} s: '{self.filler_played}'")
+        guard = asyncio.create_task(latency_guard())
+        audio_task.add_done_callback(lambda _: guard.cancel())
         full, buf, first_tok, first_push = "", "", None, None
         rest, pushed_first, guarded, repeated, violated = "", False, None, False, None
         held = ""           # a too-short first comma piece ("जी,"), held so the repeat guard can judge it
@@ -1270,14 +1283,18 @@ class CallSession:
         await self.send_audio_out(pcm)
         return text
 
-    async def _play_filler(self, m: TurnMetrics):
-        """Play a short acknowledgement right away; the real reply queues behind it on the client."""
+    async def _play_filler(self, m: TurnMetrics, force: bool = False):
+        """Play a short acknowledgement right away; the real reply queues behind it on the client.
+        force=True: the latency guard (the reply is late, so silence would be worse than an acknowledgement)."""
         import random
-        self.filler_played = None
+        if not force:
+            self.filler_played = None
+        elif self.filler_played:
+            return
         choices = [f for f in self.fillers if f != self.last_filler]
         # only after a substantive answer (3+ real words), and only about half the time: a "जी…" after every
         # short "हाँ" sounds mechanical
-        if not choices or len(self._real_words()) < 3 or random.random() < 0.5:
+        if not choices or (not force and (len(self._real_words()) < 3 or random.random() < 0.5)):
             return
         text = random.choice(choices)
         pcm = self.fillers[text]

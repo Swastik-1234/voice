@@ -56,9 +56,21 @@ def hold_state(text: str, ctx: str = "") -> str | None:
         return "thinking"
     if p is None:
         return hesitation.hold_signal(text)
+    if _asks_for_time(text, hesitation):
+        return "request"
     if p < 0.6:
         return None
-    return "request" if hesitation._HOLD_RX.search(hesitation._norm(text)) else "thinking"
+    return "thinking"
+
+
+def _asks_for_time(text: str, hesitation) -> bool:
+    """A hold request counts only at the END of what was said ("…एक मिनट रुकिए"), not inside a finished sentence
+    ("अरे रुकिए, मुझे यह इंदौर में चाहिए" waited 12 s for nothing in a live call)."""
+    t = hesitation._norm(text)
+    m = None
+    for m in hesitation._HOLD_RX.finditer(t):
+        pass
+    return bool(m) and len(t[m.end():].split()) <= 1
 
 
 def silence_budget_ms(text: str, ctx: str = "", human_is_pitching: bool = False) -> int:
