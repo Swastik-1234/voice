@@ -283,3 +283,25 @@ step) and its voice pace shifts (annoyed −0.10, confused −0.12, rushed +0.10
 a `caller_emotion` event, visible live on the call screen. On 425 real caller lines: 11 flagged; two false
 positives ("ज़रूरत" read as "ज़रूर", "दिमाग़ में" read as annoyance) fixed. Text cues only: tone of voice (pitch,
 loudness) is not used yet.
+
+## 19. Our own supplier model (persona SFT v3) as the backup when Sarvam is out (2026-10-22)
+Data: 900 practice calls generated on Kaggle (Qwen3-14B-AWQ teacher on vLLM, 2x T4, 10.9 h) with the live mood
+tracker updating the persona's hint every turn (a frozen mood made 40% of lines repeats; with the tracker 11%,
+filtered out). Outcomes in the generated data: expert trainees 32% meetings, strong 40%, weak 2%. After the rule
+filters: 5,526 persona SFT rows + the agent's 325 (repeated 6x) = 7,476. SFT: QLoRA r16, all linear layers, Qwen3-4B-
+Instruct, 1 epoch (9.3 h on a T4: the prompts are ~1,300 tokens); train loss 0.20, eval 0.46. DPO skipped this round
+(GPU quota; DPO v2 lost to SFT end to end). Adapter converted to MLX and fused; served on the Mac.
+
+Speed on an M4 (16 GB): 0.7-1.0 s first token after the first turn (the call-start warm-up covers the cold ~3.5 s);
+39 tokens/s. In Low Power Mode on battery it was 2-11 s / 10 tokens/s: the backup needs full power.
+
+Validity, same simulator and judge as §6 (Groq trainees and judge, rate-limited during the run, 1 call per cell):
+
+| | Our SFT v3 | Sarvam-105b (§6) |
+|---|---|---|
+| Expert: meetings / mean score | 2/5 / 40 | 6/10 / 58 |
+| Weak: meetings / mean score | 0/5 / 5 | 0/10 / 18 |
+
+Fair (weak never wins, 35-point gap) but tougher on experts than Sarvam. It is now the first backup in the talker
+chain (Sarvam → our model → Groq). On-device Whisper was NOT made live: with Whisper, the 4B model and Kokoro sharing
+one laptop GPU, transcripts arrived 10-20 s late; the cloud backup keeps Deepgram for hearing.

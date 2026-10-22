@@ -63,10 +63,11 @@ class Settings:
     # Chosen by scripts/bench_llm.py (2026-10-13): Sarvam 105b-conversations had the best Hinglish (correct
     # gender agreement, natural confirmations) at 200-440 ms first token, vs Groq qwen 340-510 ms whose
     # free tier (8k tokens/min, 200k/day) we kept exhausting. Groq stays as a fallback with separate quota.
-    talker: str = os.getenv("TALKER", LOCAL_LLM if OFFLINE else "sarvam:sarvam-105b-conversations,groq:qwen/qwen3.8-27b,mlx:asha-student,groq:openai/gpt-oss-20b")
-    # ^ our fine-tuned student (LoRA SFT, Qwen3-4B on MLX: python -m app.local_llm_server --adapter ...) sits AFTER
-    #   Groq for now: on this 16 GB Mac under memory pressure it took 2-11 s to first token (Groq 0.3 s), and ahead of
-    #   Groq it would add the 0.9 s hedge wait to every turn. Move it first once it is served fast (GPU / vLLM).
+    talker: str = os.getenv("TALKER", LOCAL_LLM if OFFLINE else "sarvam:sarvam-105b-conversations,mlx:asha-student,groq:qwen/qwen3.8-27b,groq:openai/gpt-oss-20b")
+    # ^ when Sarvam fails or runs out of credit, OUR fine-tuned supplier/agent model answers next (persona SFT v3,
+    #   LoRA on Qwen3-4B, fused, MLX: python -m app.local_llm_server --model models/asha-sft-v3-fused): 0.7-1.0 s first
+    #   token on an M4 at full power, fair in simulation (expert 2/5 meetings, weak 0/5; RESULTS §19). Groq after it:
+    #   its free tier rate-limits (it did during that test). Not running -> skipped instantly.
     # on-device: no background LLM state tracker (one laptop GPU is reserved for the reply; local hints still run)
     state_llm: str = os.getenv("STATE_LLM", "none" if OFFLINE else "groq:openai/gpt-oss-120b,sarvam:sarvam-105b")
     judge_llm: str = os.getenv("JUDGE_LLM", LOCAL_LLM if OFFLINE else "sarvam:sarvam-105b,groq:openai/gpt-oss-120b,groq:qwen/qwen3.8-27b")
