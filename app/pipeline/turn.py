@@ -43,6 +43,24 @@ def is_probably_incomplete(text: str) -> bool:
     return False
 
 
+def hold_state(text: str, ctx: str = "") -> str | None:
+    """"request" (the caller asked for a moment), "thinking" (holding the floor mid-thought) or None (no reason to
+    wait). The trained 3-state model decides; the hesitation lexicon only names WHICH kind of hold it is, and is the
+    fallback when no 3-state model is available."""
+    from app.pipeline import hesitation
+    from app.pipeline.turn_model import p_hold
+    p = p_hold(ctx, text) if settings.turn_model else None
+    if hesitation.ends_with(text, hesitation.TRAILING) and not hesitation.ends_with(text, hesitation.CLOSINGS):
+        # a sentence that ENDS on "और / लेकिन / या / क्योंकि ..." continues, whatever came before it: a complete
+        # answer + "और" scored done 0.80 because the agent's quantity question pulled the model towards DONE
+        return "thinking"
+    if p is None:
+        return hesitation.hold_signal(text)
+    if p < 0.6:
+        return None
+    return "request" if hesitation._HOLD_RX.search(hesitation._norm(text)) else "thinking"
+
+
 def silence_budget_ms(text: str, ctx: str = "", human_is_pitching: bool = False) -> int:
     """Silence to wait before replying. The trained detector (turn_model) decides when it is confident, given what
     the agent just asked; otherwise the rule above. It can only shorten the wait on clear answers ("हां" to a

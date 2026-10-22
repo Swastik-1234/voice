@@ -41,6 +41,10 @@ class TurnTaking:
     rescue_batch_after_s: float = 0.7      # then wait this long before batch re-recognition
     rescue_floor_rms: float = 1500.0       # loudness floor before the caller's level is calibrated
     rescue_min_conf: float = 0.8           # batch result accepted only above this confidence
+    # holding the floor (3-state turn detector): the caller is mid-thought ("मुझे वो... अं") or asked for a moment
+    hold_nudge_ms: int = 2200              # silence while holding -> one short nudge ("जी, बोलिए…"), keep listening
+    hold_max_ms: int = 5000                # ... then answer what was said
+    hold_request_max_ms: int = 12000       # "एक मिनट रुकिए": acknowledge at once, wait this long
 
 
 @dataclass

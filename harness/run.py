@@ -61,7 +61,10 @@ async def run_case(case: dict, talker: str, state: str) -> dict:
         await asyncio.wait_for(s.reply_task, 120)
     opening = " ".join(current)
     ttft = []
-    for text in case["turns"]:
+    held, cut_ins = [], []
+    for i, turn in enumerate(case["turns"]):
+        # a turn is "text", or {"say": fragment, "pause": seconds of silence, "then": the rest of the thought}
+        text, pause, rest = (turn, 0.0, None) if isinstance(turn, str) else (turn["say"], turn.get("pause", 0.0), turn.get("then"))
         current.clear()
         while s.state != "listening" and not s.ended:
             await s._tick()
@@ -70,12 +73,28 @@ async def run_case(case: dict, talker: str, state: str) -> dict:
                 await s._on_reply_played()
         if s.ended:
             break
+        n_hold = len([e for e in events if e["kind"] == "hold_floor"])
+        before = s.reply_task                              # the previous reply's (finished) task
+        new_reply = lambda: s.reply_task is not None and s.reply_task is not before
         await s._on_transcript(TranscriptEvent(text=text, is_final=True, confidence=0.95))
-        s.last_voice = s.now() - 2.0
-        s.last_text_change = s.now() - 2.0
-        await s._tick()
-        if s.reply_task:
+        if rest is not None:
+            # the caller pauses mid-thought: step through the silence; the agent must NOT answer the fragment
+            for t in [x / 10 for x in range(5, int(pause * 10) + 1, 5)]:
+                s.last_voice = s.last_text_change = s.now() - t
+                await s._tick()
+                if new_reply():
+                    cut_ins.append(f"turn {i}: answered the half thought after {t:.1f} s of pause")
+                    break
+            await s._on_transcript(TranscriptEvent(text=rest, is_final=True, confidence=0.95))
+        for t in (2.0, 3.0, 5.6, 12.6):                 # silence after the caller stops: done / hold / hold max
+            s.last_voice = s.last_text_change = s.now() - t
+            await s._tick()
+            if new_reply():
+                break
+        if new_reply():
             await asyncio.wait_for(s.reply_task, 120)
+        if len([e for e in events if e["kind"] == "hold_floor"]) > n_hold:
+            held.append(i)
         if s._state_tasks:
             await asyncio.gather(*list(s._state_tasks), return_exceptions=True)
         replies_by_turn.append(" ".join(current).strip())
@@ -84,11 +103,15 @@ async def run_case(case: dict, talker: str, state: str) -> dict:
         tags += list(s.pending_tags or [])
     await s.stop()
     run = {"id": case["id"], "category": case["category"], "mode": case["mode"], "opening": opening,
-           "user_turns": case["turns"], "replies": replies_by_turn, "slots": dict(s.pb.slots), "tags": tags,
+           "user_turns": [t if isinstance(t, str) else t["say"] + " … " + (t.get("then") or "") for t in case["turns"]],
+           "replies": replies_by_turn, "slots": dict(s.pb.slots), "tags": tags,
            "events": [e["kind"] for e in events], "emotions": [str(e["detail"]).split(" ")[0] for e in events
                                                                if e["kind"] == "caller_emotion"],
-           "llm_ttft_ms": ttft, "answered_by": getattr(llm, "last_used", None)}
-    run["failures"] = universal(run) + specific(run, case.get("expect") or {})
+           "llm_ttft_ms": ttft, "answered_by": getattr(llm, "last_used", None), "held_turns": held,
+           "cut_ins": cut_ins, "user_said": [h["content"] for h in s.history if h["role"] == "user"]}
+    run["failures"] = universal(run) + specific(run, case.get("expect") or {}) + cut_ins
+    if held and not (case.get("expect") or {}).get("hold"):
+        run["failures"].append(f"waited without a reason (held the floor) on turn(s) {held}")
     run["passed"] = not run["failures"]
     return run
 

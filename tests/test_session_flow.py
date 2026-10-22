@@ -219,3 +219,51 @@ def test_tag_fragments_are_never_spoken():
         await say(s, "ओके")
         assert "]" not in " ".join(spoken(sent))
     asyncio.run(run())
+
+
+def test_hold_state_waits_only_for_a_reason():
+    from app.pipeline.turn import hold_state
+    assert hold_state("मुझे वो... अं", "कितने मीटर चाहिए?") == "thinking"
+    assert hold_state("देखिए बात ये है कि", "जी, बताइए।") == "thinking"
+    assert hold_state("एक मिनट रुकिए", "कब तक चाहिए?") == "request"
+    for done in ("बीस मीटर", "हां", "बस इतना ही", "मतलब, पांच सौ मीटर चाहिए", "हां सही है"):
+        assert hold_state(done, "कितने मीटर चाहिए?") is None, done
+
+
+def test_caller_holding_the_floor_gets_a_nudge_not_an_answer():
+    async def run():
+        from app.providers.base import TranscriptEvent
+        llm = FakeLLM("जी, तो 500 मीटर, सही है?")
+        s, sent = make("buyer_qualification", "PVC Pipe", llm)
+        s.nudges = {"जी, बोलिए…": b"\x00\x01" * 2400, "हम्म, जी?": b"\x00\x01" * 2400}
+        s.state = "listening"
+        await s._on_transcript(TranscriptEvent(text="मुझे वो... अं", is_final=True, confidence=0.95))
+        s.last_voice = s.last_text_change = s.now() - 1.2          # 1.2 s of silence: v2 would have answered by now
+        await s._tick()
+        assert s.reply_task is None and llm.calls == []
+        s.last_voice = s.last_text_change = s.now() - 2.5          # 2.5 s: one nudge, still no answer
+        await s._tick()
+        assert any(d.get("kind") == "hold_floor" for d in sent) and s.reply_task is None
+        await s._on_transcript(TranscriptEvent(text="पांच सौ मीटर चाहिए", is_final=True, confidence=0.95))
+        s.last_voice = s.last_text_change = s.now() - 2.0          # the caller finished the thought
+        await s._tick()
+        await asyncio.wait_for(s.reply_task, 5)
+        assert llm.calls and "पांच सौ मीटर" in llm.calls[-1][-1]["content"]   # ONE turn, the whole thought
+    asyncio.run(run())
+
+
+def test_hold_request_is_acknowledged_at_once():
+    async def run():
+        from app.providers.base import TranscriptEvent
+        s, sent = make("buyer_qualification", "PVC Pipe", FakeLLM("जी।"))
+        s.nudges = {"जी, आराम से।": b"\x00\x01" * 2400}
+        s.state = "listening"
+        await s._on_transcript(TranscriptEvent(text="एक मिनट रुकिए", is_final=True, confidence=0.95))
+        s.last_voice = s.last_text_change = s.now() - 0.5
+        await s._tick()
+        ev = [d for d in sent if d.get("kind") == "hold_floor"]
+        assert ev and "request" in ev[-1]["detail"] and "आराम से" in ev[-1]["detail"] and s.reply_task is None
+        s.last_voice = s.last_text_change = s.now() - 6.0          # still inside the 12 s allowance
+        await s._tick()
+        assert s.reply_task is None
+    asyncio.run(run())

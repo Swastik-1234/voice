@@ -30,7 +30,7 @@ from app.agent.playbooks import CLOSING_CUES, Playbook, call_ending_tags, normal
 from app.config import settings
 
 from app.pipeline.recorder import Recorder
-from app.pipeline.turn import silence_budget_ms
+from app.pipeline.turn import hold_state, silence_budget_ms
 from app.pipeline.vad import SileroVAD
 from app.providers.base import LLM, TTS, STTStream, TranscriptEvent
 from rapidfuzz import fuzz
@@ -130,6 +130,13 @@ def _strip_false_currency(text: str) -> str:
 
 # Instant acknowledgements ("latency masking"): humans answer within ~300 ms, an LLM+TTS reply takes ~1.5 s.
 # A short pre-synthesised filler in the agent's own voice fills that gap the moment the caller's turn ends.
+# hold-the-floor nudges, by who the AI is and why the caller paused (never the same one twice in a row)
+NUDGES = {
+    ("agent", "thinking"): ["जी, बोलिए…", "हम्म, जी?", "जी, मैं सुन रही हूँ।", "जी, आराम से बताइए।"],
+    ("agent", "request"): ["जी, आराम से।", "जी, कोई बात नहीं, मैं लाइन पर हूँ।", "जी, ज़रूर।"],
+    ("customer", "thinking"): ["हाँ, बोलो…", "हम्म?", "हाँ, आगे?"],
+    ("customer", "request"): ["हाँ, ठीक है।", "हाँ बोलो, आराम से।"],
+}
 FILLERS = {"agent": ["जी,", "हम्म,", "अच्छा,"], "customer": ["हाँ,", "अच्छा,", "हम्म,"]}
 TAG_LINES = {   # what to SAY when a reply is only a hidden tag
     ("agent", "HANDOFF"): "जी, बिल्कुल। मैं अभी अपने सहयोगी से आपकी बात करवाती हूँ, वो जल्दी ही आपको कॉल करेंगे।",
@@ -339,6 +346,8 @@ class CallSession:
         self.pending_tags: list[str] = []
         self.ended = False
         self.fillers: dict[str, bytes] = {}          # filler text -> PCM, synthesised once per call
+        self.nudges: dict[str, bytes] = {}           # hold-the-floor nudges ("जी, बोलिए…"), same voice
+        self.hold_nudged, self.last_nudge = False, None
         self.last_filler: str | None = None
         self.filler_played: str | None = None
         # missed-answer rescue: VAD heard the caller but streaming STT produced no words
@@ -597,6 +606,7 @@ class CallSession:
         return " ".join(self.finals + ([self.interim] if self.interim else [])).strip()
 
     def _clear_turn(self):
+        self.hold_nudged = False
         self.finals, self.final_confs, self.final_words, self.interim, self.turn_start = [], [], [], "", None
         self.first_new_word = None
 
@@ -630,8 +640,18 @@ class CallSession:
             await self._call_control()
             return
         last_agent = next((m["content"] for m in reversed(self.history) if m["role"] == "assistant"), "")
-        budget = silence_budget_ms(text, last_agent, human_is_pitching=self.pb.ai_role == "customer")
+        hold = hold_state(text, last_agent)
+        if hold:
+            budget = self.tt.hold_request_max_ms if hold == "request" else self.tt.hold_max_ms
+        else:
+            budget = silence_budget_ms(text, last_agent, human_is_pitching=self.pb.ai_role == "customer")
         silence_ms = (self.now() - self.last_voice) * 1000 if not self.in_speech else 0
+        if hold and not self.hold_nudged and not self.in_speech and \
+                silence_ms >= (300 if hold == "request" else self.tt.hold_nudge_ms):
+            # the caller is mid-thought or asked for a moment: a short, natural nudge instead of an answer
+            self.hold_nudged = True
+            said = await self._play_nudge(hold)
+            await self._event("hold_floor", detail=f"{hold} after {silence_ms:.0f} ms: {said or '-'}")
         stable_ms = (self.now() - self.last_text_change) * 1000
         # Path 1: the VAD hears silence. Path 2: VAD keeps firing (fan, TV, people nearby) but no new
         # words have been recognised for a while -> the caller has finished.
@@ -1210,8 +1230,19 @@ class CallSession:
         await self.send_json({"type": "metrics", **m.__dict__})
 
     async def _prepare_fillers(self):
-        """Synthesise the acknowledgement fillers in this call's voice while the opening line plays."""
-        for text in FILLERS["customer" if self.pb.ai_role == "customer" else "agent"]:
+        """Synthesise the acknowledgement fillers and hold nudges in this call's voice while the opening line plays."""
+        role = "customer" if self.pb.ai_role == "customer" else "agent"
+        for text in {t for k, ts in NUDGES.items() if k[0] == role for t in ts}:
+            try:
+                s = await self.tts.new_stream(self.pb.voice_id, "hi")
+                await s.push_text(text)
+                await s.end_text()
+                pcm = b"".join([a async for a in s.audio()])
+                if pcm:
+                    self.nudges[text] = pcm[: int(settings.tts_sample_rate * 2 * 1.6)]
+            except Exception as e:
+                log.info("nudge synthesis failed: %s", e)
+        for text in FILLERS[role]:
             try:
                 s = await self.tts.new_stream(self.pb.voice_id, "hi")
                 await s.push_text(text)
@@ -1221,6 +1252,23 @@ class CallSession:
                     self.fillers[text] = pcm[: int(settings.tts_sample_rate * 2 * 0.9)]   # cap at 0.9 s
             except Exception as e:
                 log.info("filler synthesis failed: %s", e)
+
+    async def _play_nudge(self, kind: str) -> str | None:
+        """Play a pre-synthesised hold nudge now; the caller keeps the floor (no state change, no LLM)."""
+        import random
+        role = "customer" if self.pb.ai_role == "customer" else "agent"
+        pool = [t for t in NUDGES.get((role, kind), []) if t in self.nudges and t != self.last_nudge]
+        if not pool:
+            return None
+        text = random.choice(pool)
+        pcm = self.nudges[text]
+        self.last_nudge = self.agent_text_now = text
+        start = max(self.now(), self.play_end)
+        self.agent_segments.append([start, start + len(pcm) / 2 / settings.tts_sample_rate])
+        self.rec.add_agent(start, pcm, settings.tts_sample_rate)
+        self.play_end = self.agent_segments[-1][1]
+        await self.send_audio_out(pcm)
+        return text
 
     async def _play_filler(self, m: TurnMetrics):
         """Play a short acknowledgement right away; the real reply queues behind it on the client."""

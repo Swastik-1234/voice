@@ -331,3 +331,23 @@ Call 20261022-105709 (buyer, 3 min, Deepgram + backup brain + Kokoro): lead capt
 3. A tag fragment ("]]") reached speech and the transcript: brackets are now stripped before TTS and in the record.
 4. "10-21 s endpoints" were a measurement artefact: quiet speech Deepgram heard but the VAD missed left the silence
    clock on the previous VAD voice. The clock now follows STT word times (real waits were ~3 s).
+
+## 22. Holding the floor: 3-state turn detector v3 + nudges (2026-10-22)
+v2 only knew DONE vs not-done, and its "not done" examples were random cuts: it had never seen hesitation, so on
+fragments like "मुझे वो... अं" or "देखिए बात ये है कि" it said DONE 38-52% of the time and the agent talked over the caller.
+v3 learns DONE / MID / HOLDING from v2's data plus a Hinglish hesitation lexicon (app/pipeline/hesitation.py: sounds,
+fillers, thinking phrases, hold requests, connectors, hedged numbers) used to generate holding fragments, and
+counter-examples so it never waits without a reason (fillers at the START of a finished thought, closings like "ओके",
+"बस इतना ही", introductions ending in "...से", complete conditionals "...दो तो लूंगा").
+
+| held-out (14.5k rows) | v2 | v3 |
+|---|---|---|
+| cut-in on holding fragments | 0.52 | (in 0.023 overall) |
+| cut-in on any mid-thought fragment | — | **0.023** |
+| waits needlessly on a finished turn | — | **0.013** |
+| finished turns recognised | 0.87 | **0.93** |
+
+Policy: holding → wait up to 5 s with one short nudge after 2.2 s ("जी, बोलिए…" / supplier "हाँ, बोलो…"), then answer
+the WHOLE thought as one turn; "एक मिनट रुकिए" → "जी, आराम से" at once, up to 12 s; trailing "और/लेकिन/क्योंकि" is a
+safety net over the model. Harness (new pause-simulating cases): hold the floor 10/10, messy speech 10/12, no
+needless waits after the fixes. Caveat: the held-out set is generated like the training set; real-voice checks next.

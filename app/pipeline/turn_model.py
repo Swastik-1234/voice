@@ -8,7 +8,10 @@ import logging
 from pathlib import Path
 
 log = logging.getLogger("turn_model")
-PATH = Path(__file__).resolve().parents[2] / "models" / "turn_detector.joblib"
+_MODELS = Path(__file__).resolve().parents[2] / "models"
+# v3 = 3 states (DONE / MID / HOLDING, training/turn/train_turn_v3.py); v2 = DONE vs not done
+PATH = next((p for p in (_MODELS / "turn_detector_v3.joblib", _MODELS / "turn_detector.joblib") if p.exists()),
+            _MODELS / "turn_detector.joblib")
 SEP = " ||| "
 _model = None
 _loaded = False
@@ -44,4 +47,12 @@ def p_done(ctx: str, text: str) -> float | None:
             log.info("turn model unavailable (%s); using the rule", e)
     if _model is None or not text.strip():
         return None
-    return float(_model.predict_proba([join(ctx, text)])[0, 1])
+    return float(_model.predict_proba([join(ctx, text)])[0][list(_model.classes_).index(1)])
+
+
+def p_hold(ctx: str, text: str) -> float | None:
+    """P(the caller is holding the floor: thinking, a filler, "एक मिनट"). None without a 3-state model."""
+    p_done(ctx, text)                                      # loads the model
+    if _model is None or 2 not in list(_model.classes_) or not text.strip():
+        return None
+    return float(_model.predict_proba([join(ctx, text)])[0][list(_model.classes_).index(2)])
