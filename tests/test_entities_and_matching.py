@@ -28,3 +28,14 @@ def test_city_skeleton_match():
 def test_catalogue_mixed_script():
     assert search_catalog("PVC पाइप")[0]["name"] == "PVC Pipe"
     assert search_catalog("कपैसिटर चाहिए")[0]["name"] == "Capacitor"
+
+
+def test_phone_numbers_spoken_digit_by_digit_are_redacted():
+    from app.analysis.compliance import redact, redact_record
+    assert redact("Number है 7 7 3 5 1 6 4 4 2 1.")[0] == "Number है [PHONE]."
+    assert "[PHONE]" in redact("सुनिए, मैंने 773‑516‑442‑1 नोट किया है")[0]          # U+2011 hyphens
+    assert redact("2,500 मीटर, 30 पीस, कल 5 बजे")[1] == []                         # quantities untouched
+    rec = {"transcript": [{"role": "user", "text": "7 7 3 5 1"}, {"role": "assistant", "text": "जी,"},
+                          {"role": "user", "text": "6 double 4 2 1."}], "events": []}
+    redact_record(rec)
+    assert "7" not in rec["transcript"][0]["text"] and "double" not in rec["transcript"][2]["text"]
