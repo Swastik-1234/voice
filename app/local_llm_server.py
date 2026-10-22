@@ -73,14 +73,20 @@ def _generate(body: dict, busy_keys: set):
               flush=True)
         out_ids = []
         sampler = make_sampler(temp=float(body.get("temperature", 0.6)), top_p=0.9)
-        for r in stream_generate(STATE["model"], tok, ids[common:], max_tokens=int(body.get("max_tokens") or 256),
-                                 sampler=sampler, prompt_cache=cache):
-            out_ids.append(r.token)
-            yield r.text
-        # the cache holds KV for every PROCESSED token; the last sampled token never went back in
-        CACHES[key] = (cache, (ids + out_ids)[: cache[0].offset])
-        while len(CACHES) > MAX_CACHES:
-            CACHES.pop(next(iter(CACHES)))
+        try:
+            for r in stream_generate(STATE["model"], tok, ids[common:], max_tokens=int(body.get("max_tokens") or 256),
+                                     sampler=sampler, prompt_cache=cache):
+                out_ids.append(r.token)
+                yield r.text
+        finally:
+            # Save the KV cache even when the client cancelled mid-reply (the talker races a cloud model and cancels
+            # the loser): before, a cancelled turn threw the whole prefix away and EVERY turn re-read 1,300-2,000
+            # prompt tokens ("reused 0/..."), so this model never got fast enough to win a single race.
+            # The cache holds KV for every PROCESSED token; the last sampled token never went back in.
+            if cache and cache[0].offset > 0:
+                CACHES[key] = (cache, (ids + out_ids)[: cache[0].offset])
+                while len(CACHES) > MAX_CACHES:
+                    CACHES.pop(next(iter(CACHES)))
     finally:
         busy_keys.discard(key)
 

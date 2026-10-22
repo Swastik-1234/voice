@@ -182,11 +182,28 @@ class ChainLLM(LLM):
         self.members = members
         self.on_fallback = on_fallback
         self.last_used: str | None = None
+        self.hedge_losses: dict[str, int] = {}   # consecutive races a member lost (this call)
+        self.skip_turns: dict[str, int] = {}     # member -> turns to skip it (too slow to ever win)
 
     def _available(self) -> list[OpenAICompatLLM]:
         now = time.time()
         live = [m for m in self.members if ChainLLM._cooldown_until.get(m.name, 0) <= now]
-        return live or self.members[-1:]
+        fast = [m for m in live if not self.skip_turns.get(m.name)]
+        return fast or live or self.members[-1:]
+
+    def _race_result(self, first: OpenAICompatLLM, won: bool):
+        """A member that loses the first-token race twice in a row is skipped for the next 4 turns: waiting
+        hedge_s for it every turn only adds latency (a live call paid +0.9 s on all 15 turns)."""
+        for name in list(self.skip_turns):
+            self.skip_turns[name] -= 1
+            if self.skip_turns[name] <= 0:
+                del self.skip_turns[name]
+        if won:
+            self.hedge_losses[first.name] = 0
+            return
+        self.hedge_losses[first.name] = self.hedge_losses.get(first.name, 0) + 1
+        if self.hedge_losses[first.name] >= 2:
+            self.skip_turns[first.name], self.hedge_losses[first.name] = 4, 0
 
     @staticmethod
     def _trip(m: OpenAICompatLLM, err: str):
@@ -312,6 +329,7 @@ class ChainLLM(LLM):
                     if len(bufs[i]) >= 15 or re.search(r"[.!?।]", bufs[i]):
                         winner = i
                         self.last_used = members[i].name
+                        self._race_result(members[0], won=i == 0)
                         for j, t in tasks.items():
                             if j != i:
                                 t.cancel()

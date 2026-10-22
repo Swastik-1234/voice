@@ -131,6 +131,11 @@ def _strip_false_currency(text: str) -> str:
 # Instant acknowledgements ("latency masking"): humans answer within ~300 ms, an LLM+TTS reply takes ~1.5 s.
 # A short pre-synthesised filler in the agent's own voice fills that gap the moment the caller's turn ends.
 FILLERS = {"agent": ["जी,", "हम्म,", "अच्छा,"], "customer": ["हाँ,", "अच्छा,", "हम्म,"]}
+REPEAT_HINT = ("\nYou were about to repeat what you JUST said. Say something different that moves the conversation "
+               "(react to what they said, or a new point), in a few words.")
+# leftovers of a hidden [[TAG]] the model split or mangled ("…बीते। ]]" was spoken in a live call): brackets never
+# belong in speech, so strip any fragment before TTS
+STRAY_TAG = re.compile(r"\[\[?[A-Z_]{2,}\]?\]?|[A-Z_]{3,}\]\]|[\[\]]+")
 ACK_LEAD = re.compile(r"^\s*(जी हाँ|जी|अच्छा|ठीक है|समझ गई|समझ गया|हाँ|हम्म|ji|jee|achha|accha|theek hai|thik hai|samajh gayi|haan|hmm)"
                       r"(?=[\s,।.!?]|$)\s*[,।.!]?\s*", re.I)        # word boundary: never cut "जीएसटी"
 
@@ -543,6 +548,10 @@ class CallSession:
             if w["end"] <= self.committed_until + 0.02:   # already used in a committed turn (interim->final)
                 continue
             self.pending_word_end = max(self.pending_word_end, w["end"])
+            if self.state == "listening" and w["end"] > self.last_voice:
+                # the STT heard speech the VAD missed (a quiet "खुद के इस्तेमाल के लिए"): without this the silence and
+                # latency clocks ran from the previous VAD voice (a live call logged 10-21 s "endpoints" for ~3 s waits)
+                self.last_voice = w["end"]
             if self.first_new_word is None:
                 self.first_new_word = w["start"]
             e = self._word_energy(w)
@@ -1025,6 +1034,7 @@ class CallSession:
         audio_task = asyncio.create_task(self._pump_audio(self.tts_stream, m, t_last_voice))
         full, buf, first_tok, first_push = "", "", None, None
         rest, pushed_first, guarded, repeated, violated = "", False, None, False, None
+        held = ""           # a too-short first comma piece ("जी,"), held so the repeat guard can judge it
         sentences, total_chars, capped = 0, 0, False
         ack_stripped = False
         try:
@@ -1068,7 +1078,7 @@ class CallSession:
                     if first_push is None:
                         first_push = time.monotonic()
                         self.tts_stream.first_push = first_push
-                    phrase = MARKDOWN.sub("", phrase)
+                    phrase = STRAY_TAG.sub("", MARKDOWN.sub("", phrase))
                     total_chars += len(phrase)
                     if not mt.group(2) and (total_chars >= MAX_REPLY_CHARS or sentences >= MAX_REPLY_SENTENCES):
                         capped = True               # say up to this sentence, then stop (counted BEFORE grouping:
@@ -1080,6 +1090,16 @@ class CallSession:
                         if len(rest) < 160 and not capped:
                             continue
                         phrase, rest = rest, ""
+                    if not pushed_first and not retry:
+                        probe = held + phrase
+                        m_lead = ACK_LEAD.match(probe)
+                        core = probe[m_lead.end():] if m_lead else probe
+                        if mt.group(2) and len(_norm_text(core)) < 12:
+                            # streaming voices (Kokoro) start at the first comma: "जी," alone can't be checked for
+                            # repetition (a live call asked the same read-back 3x); wait for the next piece
+                            held = probe
+                            continue
+                        phrase, held = probe, ""
                     bad = self._persona_violation(phrase)
                     if bad and not pushed_first and not retry:
                         violated = bad                        # nothing spoken yet: regenerate once with the fix
@@ -1116,13 +1136,17 @@ class CallSession:
                 await self.tts_stream.cancel()
                 audio_task.cancel()
                 await self._event("repeat_regenerated")
-                return await self._reply(hints + "\nYou were about to repeat what you JUST said. Say something "
-                                         "different that moves the conversation (react to what they said, or a new "
-                                         "point), in a few words.", m, t_last_voice, retry=True)
-            buf = MARKDOWN.sub("", TAG_RE.sub("", buf)).strip()
+                return await self._reply(hints + REPEAT_HINT, m, t_last_voice, retry=True)
+            buf = STRAY_TAG.sub("", MARKDOWN.sub("", TAG_RE.sub("", buf))).strip()
             if NARRATION.match(buf):
                 buf = ""
-            buf = (rest + " " + buf).strip()
+            buf = (held + rest + " " + buf).strip()
+            if not pushed_first and not retry and buf and self._repeats_recent(buf):
+                # the whole reply arrived before any piece was spoken (short replies, streaming voices): same check
+                await self.tts_stream.cancel()
+                audio_task.cancel()
+                await self._event("repeat_regenerated")
+                return await self._reply(hints + REPEAT_HINT, m, t_last_voice, retry=True)
             if capped:
                 # keep any tag the model already emitted; drop the unspoken remainder (and remember only what was said)
                 tags_seen = TAG_RE.findall(normalize_tags(full))
@@ -1158,7 +1182,7 @@ class CallSession:
             return
         full = normalize_tags(full)
         self.pending_tags = TAG_RE.findall(full)
-        spoken = MARKDOWN.sub("", TAG_RE.sub("", full)).strip()
+        spoken = STRAY_TAG.sub("", MARKDOWN.sub("", TAG_RE.sub("", full))).strip()
         if self.voice_needs_sentences:
             spoken = spoken_hindi(spoken)            # history = what the caller actually heard
         if self.filler_played:

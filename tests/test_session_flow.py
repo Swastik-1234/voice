@@ -188,3 +188,34 @@ def test_pitch_agent_adapts_to_annoyed_caller():
         await say(s, "अच्छा ठीक है, बताइए बढ़िया क्या है आपके प्लान में")
         assert s.caller_emotion == "warm" and s.tts.streams[-1].pace == 1.34
     asyncio.run(run())
+
+
+def test_hurry_is_a_mood_not_a_speed_request():
+    from app.pipeline.session import FASTER, caller_emotion
+    assert not FASTER.search("जल्दी बोलिए मेरे पास time नहीं है")
+    assert caller_emotion("जल्दी बोलिए मेरे पास time नहीं है") == "rushed"
+    assert FASTER.search("थोड़ा तेज़ बोलिए") and FASTER.search("speed increase कीजिए")
+
+
+def test_repeat_guard_sees_past_a_short_ack():
+    async def run():
+        same = "जी, तो 30 मीटर पीवीसी पाइप, यह कन्फर्म है ना?"
+        def reply(msgs):
+            return "जी, डिलीवरी किस शहर में करानी है?" if any("about to repeat" in m["content"] for m in msgs) else same
+        llm = FakeLLM(fn=reply)
+        s, sent = make("buyer_qualification", "PVC Pipe", llm)
+        s.history.append({"role": "assistant", "content": same})
+        s.state = "listening"
+        await say(s, "हां")
+        out = spoken(sent)[-1]
+        assert "डिलीवरी" in out and "कन्फर्म" not in out and len(llm.calls) == 2
+    asyncio.run(run())
+
+
+def test_tag_fragments_are_never_spoken():
+    async def run():
+        s, sent = make("buyer_qualification", "PVC Pipe", FakeLLM("जी, थैंक यू। आपका दिन अच्छा बीते। ]]"))
+        s.state = "listening"
+        await say(s, "ओके")
+        assert "]" not in " ".join(spoken(sent))
+    asyncio.run(run())

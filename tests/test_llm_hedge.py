@@ -42,3 +42,18 @@ def test_first_model_error_falls_through_immediately():
     a, b = Member("sarvam", 0.0, "", fail=True), Member("groq", 0.0, "फिर से इंडियामार्ट? बोलो।")
     out, used = run([a, b], hedge=5.0)
     assert used == "groq" and "इंडियामार्ट" in out
+
+
+def test_model_that_keeps_losing_is_skipped():
+    slow, fast = Member("mlx", 0.5, "देर से जवाब।"), Member("groq", 0.0, "हाँ जी, बोलिए।")
+    c = ChainLLM([slow, fast])
+    c.hedge_s = 0.05
+
+    async def turn():
+        slow.started = False
+        return "".join([t async for t in c.stream([{"role": "user", "content": "hi"}])]), slow.started
+    async def go():
+        return [await turn() for _ in range(3)]
+    results = asyncio.run(go())
+    assert [r[1] for r in results] == [True, True, False]        # 3rd turn: no waiting for the slow model
+    assert all(r[0].startswith("हाँ जी") for r in results)

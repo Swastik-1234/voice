@@ -317,3 +317,17 @@ known quantities, clean and through the simulated 8 kHz μ-law phone line (train
 
 v3 transcribes general speech better (CER −17% clean, −22% phone) but loses on quantities, the costliest error for
 a sales agent. v1 stays the default. Next: a v4 that mixes the real speech with more number/quantity utterances.
+
+## 21. Fixes from the first all-backup live call (Sarvam out of credit, 2026-10-22)
+Call 20261022-105709 (buyer, 3 min, Deepgram + backup brain + Kokoro): lead captured right and audit-verified, score
+62 (provisional, backup judge), but voice-to-voice p50 3.0 s (vs ~1.2 s with Sarvam). Causes and fixes:
+1. Our model lost the first-token race on all 15 turns: every cancelled request discarded its KV cache ("reused
+   0/1,300-2,000 tokens"), so it was cold every turn and the 0.9 s hedge wait was added to every reply. Fixed: the
+   local server saves the cache on cancel (now reuses ~90% of the prompt; first text 0.56 s by the third turn), and
+   the chain skips a member for 4 turns after it loses twice in a row.
+2. The read-back was asked 3x and the goodbye said 3x: with a streaming voice the first spoken piece was "जी,", too
+   short for the repeat guard, and short replies were flushed without the check. Fixed: a short first clause is held
+   until there is enough to judge, and the final flush is checked too.
+3. A tag fragment ("]]") reached speech and the transcript: brackets are now stripped before TTS and in the record.
+4. "10-21 s endpoints" were a measurement artefact: quiet speech Deepgram heard but the VAD missed left the silence
+   clock on the previous VAD voice. The clock now follows STT word times (real waits were ~3 s).
