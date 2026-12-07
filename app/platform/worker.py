@@ -187,6 +187,8 @@ class CallRun:
         except Exception as e:
             log.error("could not store call %s: %s", s.id, e)
             rk = ak = ""
+        from app.platform import telemetry
+        telemetry.emit_call(rec, self.started_at)                 # trace + metrics, built from the finished call
         self.tap.emit({"type": "call.ended", "reason": reason, "record_key": rk, "audio_key": ak, "turns": len(rec["transcript"]),
                        "duration_s": rec["duration_s"], "mode": rec["mode"]})
         await self.tap.close()
@@ -624,5 +626,7 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     if not settings.redis_url:
         raise SystemExit("a standalone worker needs REDIS_URL (the gateway finds workers in the Redis registry)")
+    from app.platform import telemetry
+    telemetry.init()                                  # the worker finishes calls, so it exports their traces
     w = CallWorker(url=settings.worker_url or f"ws://{a.host}:{a.port}")
     uvicorn.run(create_app(w), host=a.host, port=a.port, log_level="info")

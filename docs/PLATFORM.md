@@ -113,6 +113,22 @@ Bugs the drill found, fixed and covered by tests (`tests/test_infra.py`):
 * **Call library hidden**: the image defaults to `CALL_LIBRARY=off` (public demo); the production compose turns it on.
 * MinIO no longer publishes free images (pulls are refused), so the compose uses SeaweedFS (S3 API, Apache-2.0).
 
+## Observability: traces and dashboards
+
+`docker compose -f deploy/observability/compose.yml up -d` starts an OpenTelemetry Collector, Tempo (traces),
+Prometheus (metrics) and Grafana (http://localhost:3001, dashboard "Asha Voice · calls"). Run the app with
+`OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` and every finished call is exported (`app/platform/telemetry.py`):
+
+* **Trace per call**: `call <mode>` -> `turn n` (caller's last voice -> reply heard) -> `endpoint`, `stt_final`, `llm`,
+  `tts`, `line` spans at their real times; notable events (barge-in, fallback, guards) on the call span. Built after
+  the call from timings the session already keeps, so tracing costs a live reply nothing.
+* **Metrics**: `asha_reply_latency_milliseconds` and `asha_stage_latency_milliseconds` (100 ms buckets around the
+  800 ms / 1.5 s targets), `asha_calls_total` (channel, mode, outcome), `asha_events_total` (fallback, cut_in, ...).
+* **Dashboard**: reply p50/p95 vs targets, stage medians vs budget, calls by outcome, event rates, recent traces
+  (click one for the waterfall). `scripts/export_traces.py --days 7` backfills saved calls.
+* Rate panels need steady traffic: Prometheus cannot see a series' very first jump, so a one-off backfill shows in the
+  totals and traces but not in per-hour rates.
+
 ## Limits and next steps
 
 * SQLite allows one writer at a time: fine for one process (`ROLE=all`), not for split processes on one file.

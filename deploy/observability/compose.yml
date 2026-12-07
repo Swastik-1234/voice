@@ -1,0 +1,38 @@
+# Observability for the voice agent: OpenTelemetry Collector -> Tempo (traces) + Prometheus (metrics) -> Grafana.
+#
+#   docker compose -f deploy/observability/compose.yml up -d
+#   OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 uvicorn app.server:app ...   (or set it in .env)
+#   Grafana: http://localhost:3001 (GRAFANA_PORT)  (anonymous viewer; dashboard "Asha Voice · calls")
+#
+# The app exports a trace per call and latency/event metrics over OTLP/HTTP to the collector (app/platform/telemetry.py).
+services:
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.111.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes: [./otel-collector.yaml:/etc/otelcol/config.yaml:ro]
+    ports: ["4318:4318", "4317:4317"]
+    depends_on: [tempo]
+    restart: unless-stopped
+  tempo:
+    image: grafana/tempo:2.6.1
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes: [./tempo.yaml:/etc/tempo.yaml:ro, tempodata:/var/tempo]
+    restart: unless-stopped
+  prometheus:
+    image: prom/prometheus:v2.55.0
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=30d"]
+    volumes: [./prometheus.yml:/etc/prometheus/prometheus.yml:ro, promdata:/prometheus]
+    ports: ["9090:9090"]
+    restart: unless-stopped
+  grafana:
+    image: grafana/grafana:11.3.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_VIEWERS_CAN_EDIT: "true"    # lets viewers open Explore (trace waterfalls); dashboards stay read-only
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/asha-voice.json
+    volumes: [./grafana/provisioning:/etc/grafana/provisioning:ro, ./grafana/dashboards:/var/lib/grafana/dashboards:ro, grafanadata:/var/lib/grafana]
+    ports: ["${GRAFANA_PORT:-3001}:3000"]
+    depends_on: [prometheus, tempo]
+    restart: unless-stopped
+volumes: { tempodata: {}, promdata: {}, grafanadata: {} }

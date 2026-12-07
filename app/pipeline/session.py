@@ -181,6 +181,7 @@ class TurnMetrics:
     commit_ms: float | None = None      # the turn was committed (LLM request sent)
     first_token_ms: float | None = None # first LLM token
     first_audio_ms: float | None = None # first reply audio sent to the client
+    at_s: float | None = None           # when the caller's last voice of this turn ended (seconds into the call)
 
 
 @dataclass
@@ -901,7 +902,7 @@ class CallSession:
         m = TurnMetrics(turn=len(self.metrics) + 1, endpoint_ms=round(endpoint_ms), overlap=self.turn_held,
                         ftr_ms=self._pending_ftr,
                         stt_final_ms=round((final_t - self.last_voice) * 1000) if final_t else None,
-                        commit_ms=round((self.now() - self.last_voice) * 1000))
+                        commit_ms=round((self.now() - self.last_voice) * 1000), at_s=round(self.last_voice, 3))
         self.turn_held = False
         self.metrics.append(m)
         snapshot = json.dumps(self.pb.slots, sort_keys=True, ensure_ascii=False)

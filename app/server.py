@@ -161,6 +161,8 @@ LOCAL_WORKER: CallWorker | None = CallWorker(url="local", capacity=settings.work
 
 @app.on_event("startup")
 async def boot_platform():
+    from app.platform import telemetry
+    telemetry.init()                       # no-op unless OTEL_EXPORTER_OTLP_ENDPOINT is set
     await db.init_db()
     await agents.seed()
     n = await backfill.import_calls()

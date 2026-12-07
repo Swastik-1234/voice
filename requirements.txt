@@ -15,6 +15,9 @@ httpx2==2.13.1          # openai's HTTP client: 2.18 rejects our httpx.Timeout (
 scikit-learn==1.9.1     # must match the version models/turn_detector.joblib was trained with
 joblib==1.6.0
 pytest==9.1.1
+# observability: traces + metrics over OTLP (app/platform/telemetry.py), off unless OTEL_EXPORTER_OTLP_ENDPOINT is set
+opentelemetry-sdk==1.46.1
+opentelemetry-exporter-otlp-proto-http==1.46.1
 # platform (app/platform): SQLite by default, Postgres + Redis in production
 sqlalchemy[asyncio]==2.0.44
 aiosqlite==0.22.1
