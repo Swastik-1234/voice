@@ -78,6 +78,10 @@ def validate(kind: str, config: dict) -> list[str]:
         errs.append("persona.difficulty must be easy, medium or hard")
     if not isinstance(config.get("plan", {}), dict):
         errs.append("plan must be an object")
+    if config.get("workflow") is not None:
+        from app.agent import workflow
+        errs += ["workflow: " + e for e in (workflow.validate(config["workflow"]) if isinstance(config["workflow"], dict)
+                                            else ["must be an object"])]
     if not errs:
         try:
             pb = playbook(kind, config)
@@ -95,6 +99,9 @@ def playbook(kind: str, config: dict) -> Playbook:
         pb.opening = config["opening"]
     if config.get("plan"):
         pb.plan = {**pb.plan, **config["plan"]}
+    if isinstance(config.get("workflow"), dict) and pb.lead is None:
+        from app.agent import workflow                     # a per-agent conversation plan (validated on save)
+        pb.flow_spec, pb.flow = config["workflow"], workflow.new_state(config["workflow"])
     return pb
 
 

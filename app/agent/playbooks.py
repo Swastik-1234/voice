@@ -76,6 +76,9 @@ class Playbook:
     plan: dict = field(default_factory=dict)
     # buyer qualification: the lead form kept by code (app/agent/tracker.py); None for the other modes
     lead: dict | None = None
+    # other agent kinds: a workflow spec + its state (app/agent/workflow.py); None = no workflow (model-led)
+    flow_spec: dict | None = None
+    flow: dict | None = None
 
     def system_prompt(self) -> str:
         return BUILDERS[self.id](self)
@@ -166,6 +169,10 @@ HARD RULES (breaking any of these is a failed call):
 - Once a meeting day and time is agreed: confirm it in ONE sentence, thank them, and end with [[MEETING_BOOKED]].
   Do not ask further questions after that.
 - Their business name in Devanagari is "{s.get('business_hi', s['business'])}"; use exactly that spelling.
+
+EVERY TURN you may get a private CALL PLAN with a NEXT STEP, kept by code from what the seller actually said. Do that
+step in your own words (after answering any question or objection they just raised). Never ask again what it marks
+ALREADY KNOWN.
 
 OBJECTION PLAYBOOK:
 {obj}
@@ -355,9 +362,11 @@ def make_playbook(mode: str, scenario: str | dict | None = None) -> Playbook:
     if mode == "seller_pitch":
         ctx = scenario if isinstance(scenario, dict) else (
             next((s for s in SELLER_LEADS if s["seller_name"] == scenario), None) or SELLER_LEADS[0])
+        from app.agent import workflow
+        spec = None if os.getenv("WORKFLOW", "on") == "off" else workflow.BUILTIN["seller_pitch"]
         return Playbook(mode, "Seller package pitch", "agent", AGENT_VOICE, json.loads(json.dumps(SELLER_SLOTS)),
                         f"Namaste {ctx['seller_name']}, main Asha, IndiaMART se. Aapne humare paid plans mein interest dikhaya tha, kya abhi do minute baat ho sakti hai?",
-                        ctx)
+                        ctx, flow_spec=spec, flow=workflow.new_state(spec) if spec else None)
     if mode == "trainer":
         ctx = scenario if isinstance(scenario, dict) else (
             next((p for p in TRAINER_PERSONAS if p["id"] == scenario), None) or TRAINER_PERSONAS[0])

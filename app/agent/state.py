@@ -11,7 +11,7 @@ import json
 import re
 import logging
 
-from app.agent import tracker
+from app.agent import tracker, workflow
 from app.agent.entities import extract_quantities, same_quantity
 from app.agent.knowledge import CITY_HI, confusable_with, match_city, search_catalog
 from app.agent.playbooks import Playbook
@@ -71,6 +71,8 @@ def hints_for_turn(pb: Playbook, user_text: str, asr_conf: float, low_conf_strea
         lines.append("You have failed to understand twice. Offer a WhatsApp follow-up or a human colleague ([[WHATSAPP]] / [[HANDOFF]]).")
     if lead_after is not None:
         lines.append(tracker.directive(lead_after))
+    if pb.flow is not None and pb.flow_spec:
+        lines.append(workflow.directive(pb.flow_spec, workflow.observe(pb.flow_spec, pb.flow, user_text, last_agent)))
     return "\n".join(lines)
 
 
@@ -115,11 +117,14 @@ def _legacy_buyer_hints(pb: Playbook, user_text: str, lines: list[str]) -> None:
 
 
 def commit_turn(pb: Playbook, user_text: str, last_agent: str = "") -> None:
-    """The caller's turn is final: apply it to the lead form and mirror the form into pb.slots."""
-    if pb.lead is None:
-        return
-    pb.lead = tracker.observe(pb.lead, user_text, last_agent, pb.context)
-    pb.slots = tracker.to_slots(pb.lead, pb.slots)
+    """The caller's turn is final: apply it to the lead form / workflow and mirror it into pb.slots."""
+    if pb.lead is not None:
+        pb.lead = tracker.observe(pb.lead, user_text, last_agent, pb.context)
+        pb.slots = tracker.to_slots(pb.lead, pb.slots)
+    if pb.flow is not None and pb.flow_spec:
+        pb.flow = workflow.observe(pb.flow_spec, pb.flow, user_text, last_agent)
+        if pb.id == "seller_pitch":
+            pb.slots = workflow.to_seller_slots(pb.flow, pb.slots)
 
 
 _UPDATE_INSTRUCTIONS = {
@@ -229,6 +234,8 @@ async def update(llm: LLM, pb: Playbook, history: list[dict]) -> dict:
         # the extractor fills gaps only: what the caller's own words settled (kept by the tracker) wins
         pb.lead = tracker.merge_extractor(pb.lead, slots)
         pb.slots = tracker.to_slots(pb.lead, pb.slots)
+    if pb.flow is not None and pb.id == "seller_pitch":
+        pb.slots = workflow.to_seller_slots(pb.flow, pb.slots)          # the workflow's values win over the extractor
     return out
 
 
