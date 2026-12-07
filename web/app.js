@@ -1328,6 +1328,18 @@ function setp(o, path, v) {
   if (v === "" || v == null) delete t[last]; else t[last] = v;
 }
 let agentsCache = [], agentSel = null, liveTimer = 0;
+
+function reviewHTML(c, publishLabel, title) {
+  const show = (v) => esc(typeof v === "string" ? v : JSON.stringify(v)).slice(0, 160);
+  const rows = (c.diff || []).map(d => `<tr><td class="mono">${esc(d.path)}</td><td><span class="chip ${d.change === "removed" ? "bad" : d.change === "added" ? "good" : "warn"}">${d.change}</span></td>
+      <td class="muted">${d.old !== undefined ? show(d.old) : "—"}</td><td>${d.new !== undefined ? show(d.new) : "—"}</td></tr>`).join("");
+  const size = c.prompt_chars ? `<span class="chip">prompt ${c.prompt_chars.toLocaleString("en-IN")} chars${c.prompt_chars_live ? ` (live ${c.prompt_chars_live.toLocaleString("en-IN")})` : ""}</span>` : "";
+  return `<div class="card pad review"><div class="h3">${esc(title || "Before publishing")}${size}</div>
+    ${rows ? `<table class="data diff"><thead><tr><th>Field</th><th>Change</th><th>Live</th><th>${publishLabel ? "New" : "That version"}</th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="panel-empty">No changes.</p>'}
+    ${(c.warnings || []).map(w => `<div class="review-warn">! ${esc(w)}</div>`).join("")}
+    ${c.plan ? `<div class="h3" style="margin-top:14px">The call will follow</div><ol class="plan">${c.plan.map(p => `<li>${esc(p)}</li>`).join("")}</ol>` : ""}
+    <div style="display:flex;gap:8px;margin-top:12px">${publishLabel ? `<button class="btn primary" id="aePublish">${esc(publishLabel)}</button>` : ""}<button class="btn" id="aeCancel">${publishLabel ? "Back to editing" : "Close"}</button></div></div>`;
+}
 async function loadAgents(selectId) {
   agentsCache = await fetch("/api/agents").then(r => r.json());
   const groups = Object.keys(KIND_LABEL).map(k => [k, agentsCache.filter(a => a.kind === k)]).filter(([, a]) => a.length);
@@ -1360,19 +1372,33 @@ async function openAgent(id) {
       <div class="h3" style="margin-top:20px">Behaviour</div><div class="fields">${COMMON_FIELDS.map(f => fieldHTML(f, cfg)).join("")}</div>
       <details class="adv"><summary>Advanced: full configuration (JSON)</summary><textarea id="aeJson" rows="14" spellcheck="false">${esc(JSON.stringify(cfg, null, 2))}</textarea>
         <p class="note">Editing the JSON overrides the form fields above for this save.</p></details>
-      <div class="ae-save"><input class="input plain" id="aeNote" placeholder="What changed? (shown in the version history)"><button class="btn primary" id="aeSave">Save as v${(a.versions[0] || {}).version + 1 || 2}</button></div>
+      <div class="ae-save"><input class="input plain" id="aeNote" placeholder="What changed? (shown in the version history)"><button class="btn primary" id="aeSave">Review & publish v${(a.versions[0] || {}).version + 1 || 2}</button></div>
       <div class="ae-err" id="aeErr"></div>
     </div><div>
       <div class="h3">Versions</div><div class="versions">${a.versions.map(v => `<div class="ver ${v.version === a.version ? "cur" : ""}">
         <span class="mono">v${v.version}</span><span class="vn">${esc(v.note || "—")}<small>${new Date(v.created_at * 1000).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })} · ${v.calls} calls</small></span>
-        ${v.version === a.version ? '<span class="chip good">live</span>' : `<button class="btn" data-restore="${v.version}">Restore</button>`}</div>`).join("")}</div>
+        ${v.version === a.version ? '<span class="chip good">live</span>' : `<span class="ver-btns"><button class="btn sm" data-compare="${v.version}">Compare</button><button class="btn sm" data-restore="${v.version}">Restore</button></span>`}</div>`).join("")}</div>
       <div class="h3" style="margin-top:20px">Danger zone</div><button class="btn" id="aeArchive">Archive agent</button>
-      <p class="note">Archived agents disappear from the practice page; their calls and versions are kept.</p></div></div>`;
+      <p class="note">Archived agents disappear from the practice page; their calls and versions are kept.</p></div></div>
+    <div id="aeReview"></div>`;
   let jsonDirty = false;
   $("aeJson").oninput = () => { jsonDirty = true; };
   $("aeTry").onclick = () => { location.hash = "#/call"; const m = document.querySelector(`#modes button[data-mode="${a.kind}"]`); if (m && !ws) { m.click(); }
     setTimeout(() => { const p = document.querySelector(`#personas .persona[data-id="${a.id}"]`); p && p.click(); }, 50); };
   $("aeSave").onclick = async () => {
+    const next = draftConfig();
+    if (!next) return;
+    // review first: what changes, what the guards say, the plan the call will follow; then publish
+    const c = await fetch(`/api/agents/${encodeURIComponent(id)}/check`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ config: next }) }).then(r => r.json());
+    if (!c.ok) { $("aeErr").innerHTML = (c.errors || [c.detail || "Check failed"]).map(esc).join("<br>"); return; }
+    $("aeErr").textContent = "";
+    $("aeReview").innerHTML = reviewHTML(c, `Publish v${(a.versions[0] || {}).version + 1 || 2}`);
+    $("aeReview").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    $("aePublish").onclick = () => publish(next);
+    $("aeCancel").onclick = () => { $("aeReview").innerHTML = ""; };
+  };
+  function draftConfig() {
     let next;
     if (jsonDirty) { try { next = JSON.parse($("aeJson").value); } catch (e) { $("aeErr").textContent = "The JSON is not valid: " + e.message; return; } }
     else {
@@ -1383,13 +1409,24 @@ async function openAgent(id) {
       });
       if (next.plan && !Object.keys(next.plan).length) delete next.plan;
     }
+    return next;
+  }
+  async function publish(next) {
     const r = await fetch(`/api/agents/${encodeURIComponent(id)}`, { method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: $("aeName").value, config: next, note: $("aeNote").value }) });
     const j = await r.json();
     if (!r.ok) { $("aeErr").innerHTML = (j.errors || [j.detail || "Save failed"]).map(esc).join("<br>"); return; }
-    toast(`Saved ${j.name} as v${j.version}. New calls use it now.`, "good");
+    toast(`Published ${j.name} v${j.version}. New calls use it now.`, "good");
     refreshModes(); loadAgents(id);
-  };
+  }
+  document.querySelectorAll("#agentEditor [data-compare]").forEach(b => b.onclick = async () => {
+    const v = a.versions.find(x => x.version === +b.dataset.compare);
+    const c = await fetch(`/api/agents/${encodeURIComponent(id)}/check`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ config: v.config }) }).then(r => r.json());
+    $("aeReview").innerHTML = reviewHTML(c, null, `Restoring v${v.version} would change (compared with live v${a.version}):`);
+    $("aeReview").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if ($("aeCancel")) $("aeCancel").onclick = () => { $("aeReview").innerHTML = ""; };
+  });
   document.querySelectorAll("#agentEditor [data-restore]").forEach(b => b.onclick = async () => {
     await fetch(`/api/agents/${encodeURIComponent(id)}/rollback/${b.dataset.restore}`, { method: "POST" });
     toast(`Restored v${b.dataset.restore}`, "good"); refreshModes(); loadAgents(id);

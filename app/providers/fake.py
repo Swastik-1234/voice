@@ -37,13 +37,25 @@ class FakeLLM(LLM):
         return {}
 
 
+TONE_HZ, TONE_MS_PER_CHAR = 440.0, 60          # FAKE_TTS_TONE=1: a known test signal for transport measurements
+
+
 class FakeTTSStream(TTSStream):
     def __init__(self):
+        import os
         self.texts, self.q, self.cancelled = [], asyncio.Queue(), False
+        self.tone, self.phase = os.getenv("FAKE_TTS_TONE", "0") == "1", 0
 
     async def push_text(self, text):
         self.texts.append(text)
-        self.q.put_nowait(b"\x00\x01" * 2400)        # 0.1 s of 24 kHz audio per pushed segment
+        if not self.tone:
+            self.q.put_nowait(b"\x00\x01" * 2400)    # 0.1 s of 24 kHz audio per pushed segment
+            return
+        import numpy as np                           # a continuous 440 Hz tone, 60 ms per character
+        n = max(2400, int(24000 * len(text) * TONE_MS_PER_CHAR / 1000))
+        t = (self.phase + np.arange(n)) / 24000
+        self.phase += n
+        self.q.put_nowait((np.sin(2 * np.pi * TONE_HZ * t) * 8000).astype(np.int16).tobytes())
 
     async def end_text(self):
         self.q.put_nowait(None)

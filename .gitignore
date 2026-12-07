@@ -49,3 +49,4 @@ data/gate/
 data/.secret_key
 # LiveKit dev keys (scripts/livekit_dev.sh)
 deploy/livekit/keys.env
+data/netlab/

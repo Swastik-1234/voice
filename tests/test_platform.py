@@ -261,3 +261,18 @@ def test_calls_of_a_dead_worker_are_closed_by_the_reaper(platform_env):
         assert await consumers.reap_lost_calls() == 0                      # idempotent
         await db.reset_engine()
     asyncio.run(run())
+
+
+def test_pre_publish_check_shows_the_diff_warnings_and_plan_without_saving(platform_env):
+    from fastapi.testclient import TestClient
+    with TestClient(platform_env.app) as c:
+        seller = next(a for a in c.get("/api/agents").json() if a["kind"] == "seller_pitch")
+        draft = {**seller["config"], "opening": "Namaste ji, basic plan se aapki sales double ho jayegi!"}
+        r = c.post(f"/api/agents/{seller['id']}/check", json={"config": draft}).json()
+        assert r["ok"] and {"path": "opening", "change": "added",
+                            "new": "Namaste ji, basic plan se aapki sales double ho jayegi!"} in r["diff"]
+        assert any("unapproved promise" in w for w in r["warnings"])
+        assert r["plan"][0] == "ask products" and r["plan"][-1] == "close with [[MEETING_BOOKED]]"
+        assert c.get(f"/api/agents/{seller['id']}").json()["version"] == seller["version"]       # nothing saved
+        bad = c.post(f"/api/agents/{seller['id']}/check", json={"config": {"persona": {}}}).json()
+        assert bad["ok"] is False and bad["errors"]

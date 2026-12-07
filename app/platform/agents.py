@@ -255,3 +255,67 @@ async def agent_for_number(number: str) -> str | None:
     async with db.session() as s:
         n = await s.get(db.PhoneNumber, number)
         return n.agent_id if n else None
+
+
+# ------------------------------------------------------------------ pre-publish checks
+def flatten(d, prefix: str = "") -> dict:
+    out = {}
+    if isinstance(d, dict):
+        for k, v in d.items():
+            out.update(flatten(v, f"{prefix}{k}." if not isinstance(v, (dict,)) else f"{prefix}{k}."))
+        if not d and prefix:
+            out[prefix.rstrip(".")] = {}
+        return {k.rstrip("."): v for k, v in out.items()}
+    return {prefix.rstrip("."): d}
+
+
+def diff(old: dict, new: dict) -> list[dict]:
+    """Field-by-field changes between two configs: {"path", "change": added|removed|changed, "old", "new"}."""
+    a, b = flatten(old or {}), flatten(new or {})
+    out = []
+    for k in sorted(set(a) | set(b)):
+        if k not in a:
+            out.append({"path": k, "change": "added", "new": b[k]})
+        elif k not in b:
+            out.append({"path": k, "change": "removed", "old": a[k]})
+        elif a[k] != b[k]:
+            out.append({"path": k, "change": "changed", "old": a[k], "new": b[k]})
+    return out
+
+
+def check(kind: str, config: dict, live: dict | None) -> dict:
+    """What publishing this config would do, before it goes live: validation, the diff against the live version, the
+    opening line through the output guards, the conversation plan, and the prompt size."""
+    errors = validate(kind, config)
+    out = {"ok": not errors, "errors": errors, "diff": diff(live or {}, config), "warnings": []}
+    if errors:
+        return out
+    pb = playbook(kind, config)
+    prompt = pb.system_prompt()
+    out["prompt_chars"] = len(prompt)
+    if live:
+        try:
+            out["prompt_chars_live"] = len(playbook(kind, live).system_prompt())
+        except Exception:
+            pass
+    opening = pb.opening or ""
+    if kind == "seller_pitch" and opening:
+        from app.agent.claims import unapproved_promise
+        why = unapproved_promise(opening)
+        if why:
+            out["warnings"].append(f"the opening line makes an unapproved promise ({why}); the live guard would replace it")
+    if len(opening) > 220:
+        out["warnings"].append(f"the opening line is long ({len(opening)} characters, ~{len(opening) // 15} s of speech)")
+    if pb.flow_spec:
+        plan = [f"ask {f['name'].replace('_', ' ')}" + (" (read back once)" if f.get("confirm") else "") +
+                ("" if f.get("required") else " (optional)") for f in pb.flow_spec["fields"] if not f.get("after")]
+        for st in pb.flow_spec.get("steps") or []:
+            plan.append(f"{st['name']} (a statement)")
+            plan += [f"ask {f['name'].replace('_', ' ')}" + (" (read back once)" if f.get("confirm") else "")
+                     for f in pb.flow_spec["fields"] if f.get("after") == st["name"]]
+        plan.append("close" + (f" with [[{pb.flow_spec['close']['tag']}]]" if (pb.flow_spec.get("close") or {}).get("tag") else ""))
+        out["plan"] = plan
+    elif pb.lead is not None:
+        out["plan"] = ["confirm the product", "up to 2 key specs", "quantity (unit only if the product has several)",
+                       "one read-back of the quantity", "city", "timeline", "purpose (asked once)", "close with a summary"]
+    return out

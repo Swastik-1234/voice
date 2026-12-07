@@ -1,0 +1,38 @@
+# Transport lab: the same scripted call over WebSocket and over WebRTC (LiveKit), with network trouble injected by
+# `tc netem` on the caller's link only. Fake providers (no API keys, no cost); the agent speaks a 440 Hz test tone.
+#   scripts/netlab_run.sh      (builds, runs every condition, writes data/netlab/results.json)
+x-app: &app
+  build: { context: ../.., dockerfile: Dockerfile }
+  environment: &env
+    PROVIDERS: fake
+    FAKE_TTS_TONE: "1"
+    ACCESS_CODE: ""
+    CALL_LIBRARY: "on"
+    LIVEKIT_URL: ws://livekit:7880
+    LIVEKIT_API_KEY: labkey
+    LIVEKIT_API_SECRET: lab-secret-for-the-transport-lab-only-0123456789
+    TTS_SAMPLE_RATE: "24000"
+services:
+  app:
+    <<: *app
+    command: ["uvicorn", "app.server:app", "--host", "0.0.0.0", "--port", "7860"]
+    cap_add: [NET_ADMIN]
+    networks: { lab: { ipv4_address: 172.30.0.10 } }
+  livekit:
+    image: livekit/livekit-server:v1.8.0
+    command: ["--config", "/etc/livekit.yaml"]
+    environment: { LIVEKIT_KEYS: "labkey: lab-secret-for-the-transport-lab-only-0123456789" }
+    volumes: [./livekit.yaml:/etc/livekit.yaml:ro]
+    networks: { lab: { ipv4_address: 172.30.0.11 } }
+  client:
+    <<: *app
+    command: ["sleep", "infinity"]
+    cap_add: [NET_ADMIN]
+    networks: { lab: { ipv4_address: 172.30.0.20 } }
+  # tc sidecars: they share the network namespace of the container they impair
+  tc-app: { image: "alpine:3.20", network_mode: "service:app", cap_add: [NET_ADMIN], command: ["sh", "-c", "apk add -q iproute2 && sleep infinity"] }
+  tc-livekit: { image: "alpine:3.20", network_mode: "service:livekit", cap_add: [NET_ADMIN], command: ["sh", "-c", "apk add -q iproute2 && sleep infinity"] }
+  tc-client: { image: "alpine:3.20", network_mode: "service:client", cap_add: [NET_ADMIN], command: ["sh", "-c", "apk add -q iproute2 && sleep infinity"] }
+networks:
+  lab:
+    ipam: { config: [{ subnet: 172.30.0.0/24 }] }

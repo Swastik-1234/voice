@@ -228,6 +228,14 @@ async def update_agent(agent_id: str, req: Request):
     return out
 
 
+@router.post("/agents/{agent_id}/check")
+async def check_agent(agent_id: str, req: Request):
+    """Pre-publish checks for a draft config (nothing is saved)."""
+    b = await _body(req)
+    cur = await _agent_of(agent_id, req)
+    return agents.check(cur["kind"], b["config"], cur["config"])
+
+
 @router.post("/agents/{agent_id}/rollback/{version}")
 async def rollback_agent(agent_id: str, version: int, req: Request):
     await _agent_of(agent_id, req)
