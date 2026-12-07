@@ -53,7 +53,7 @@ MAX_REPLY_CHARS, MAX_REPLY_SENTENCES = 110, 3
 # WhatsApp message five times while the caller said "call cut kijiye").
 # "speed badhaiye", "bahut dheere bol rahe ho", "aur tez": the caller controls our speaking rate (a live caller asked
 # 3 times; the agent SAID "main jaldi batati hoon" but the voice speed never changed)
-FASTER = re.compile(r"(speed|स्पीड)(\s+\S+){0,2}\s*(बढ़ा|badha|increase)|(धीरे|dheere|slow)\s*(बोल|bol)\s*(रहे|rahe|रही|rahi)|"
+FASTER = re.compile(r"(speed|स्पीड)(\s+\S+){0,2}\s*(बढ़ा|badha|increase)|(speed|स्पीड|fast|फास्ट|तेज़|तेज)\s*(में|me|mein)?\s*(बोल|bol)|(धीरे|dheere|slow)\s*(बोल|bol)\s*(रहे|rahe|रही|rahi)|"
                     r"(तेज़|तेज|tez|fast)\s*(बोल|bol)|और\s*तेज़?|aur\s*tez", re.I)
 # not "जल्दी बोलिए": "जल्दी बोलिए, टाइम नहीं है" means get to the point (the "rushed" mood: shorter reply and a
 # temporary speed-up), not a permanent speed change (a live call stacked both and stayed near max pace)
@@ -939,6 +939,7 @@ class CallSession:
         speed = getattr(self.tts, "set_pace", None)
         if speed and (FASTER.search(text) or SLOWER.search(text)):
             new = speed(+0.15 if FASTER.search(text) and not SLOWER.search(text) else -0.15)
+            self.pace_from_caller = True
             await self._event("speech_rate", detail=f"pace {new:.2f}")
             hints += "\nThe caller asked you to change your speaking speed; it has been changed. Just say 'जी' and continue."
             if spec:
@@ -1116,6 +1117,8 @@ class CallSession:
         if base is None:
             return None
         if self.pb.id != "trainer":
+            if getattr(self, "pace_from_caller", False):
+                return base                          # the caller asked for this speed: no mood ever slows it again
             return round(min(1.5, max(0.85, base + EMOTION_PACE.get(self.caller_emotion or "", 0.0))), 2)
         return mood_pace(base, self.pb.context.get("archetype"), self.pb.slots)
 

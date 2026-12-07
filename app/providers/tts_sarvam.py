@@ -317,7 +317,7 @@ class SarvamTTS(TTS):
         self.pace = settings.sarvam_tts_pace       # per call: the caller can ask us to speak faster/slower
 
     def set_pace(self, delta: float) -> float:
-        self.pace = round(min(1.5, max(0.8, self.pace + delta)), 2)
+        self.pace = round(min(1.7, max(0.8, self.pace + delta)), 2)   # a caller said "slow" at 1.5 (2026-12-07)
         return self.pace
 
     async def new_stream(self, voice_id: str, language: str = "hi", pace: float | None = None) -> SarvamTTSStream:

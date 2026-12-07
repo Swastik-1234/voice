@@ -2,6 +2,8 @@
 resuming over an answer given during its question, and a short reply never finalised."""
 import asyncio
 
+from app.config import settings
+
 from app.pipeline.turn import hold_state, short_answer, silence_budget_ms
 from tests.test_session_flow import make
 from tests.fakes import FakeLLM
@@ -42,3 +44,18 @@ def test_speaking_over_our_question_stops_us_instead_of_resuming():
         await s2._resume_if_false_alarm()
         assert [e["kind"] for e in s2.events] == ["resumed"]
     asyncio.run(run())
+
+
+def test_a_finished_sentence_early_in_the_turn_does_not_end_it():
+    # live WebRTC call 20261207-165551: the agent answered 288 ms after "…convert नहीं हो पा"
+    from app.pipeline import turn
+    ctx = "रमेश जी, अभी सबसे बड़ी दिक्कत क्या आ रही है — कम enquiries मिलने में या"
+    assert turn.silence_budget_ms("हां, कम inquiries. और जो inquiry आ रही है वह भी convert नहीं हो पा", ctx) \
+        == settings.endpoint_silence_incomplete_ms                                   # a half verb never ends a sentence
+    assert turn.silence_budget_ms("हां, कम inquiries.", ctx) <= settings.endpoint_silence_ms   # a real answer stays fast
+
+
+def test_speed_requests_are_heard():
+    from app.pipeline.session import FASTER, SLOWER
+    assert FASTER.search("हां, बात कर सकते हैं but थोड़ा speed बोलिए, ठीक है?")   # live call 20261207-165551
+    assert SLOWER.search("बहुत तेज़ बोल रहे हो") and not FASTER.search("तेज़ी से काम होगा क्या?")

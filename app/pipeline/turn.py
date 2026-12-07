@@ -105,12 +105,36 @@ def _asks_for_time(text: str, hesitation) -> bool:
     return bool(m) and len(t[m.end():].split()) <= 1
 
 
+_SENTENCE_END = re.compile(r"[.?!।]\s+")
+# a sentence can never end here: "हो पा" / "कर पा" is a half verb (… पा रहा / पा रही)
+_HALF_VERB = {"पा"}
+
+
+def _p_done_turn(ctx: str, text: str):
+    """The detector's P(done), judged on the whole turn AND on its last sentence, trusting the lower. A finished
+    sentence early in a turn pulled the whole turn to "done": "हां, कम inquiries. और जो inquiry आ रही है वह भी"
+    scored 0.96 and the agent answered 288 ms after "…convert नहीं हो पा" (live WebRTC call 2026-12-07). On 274
+    live caller turns cut a few words after an earlier full stop, fast replies went 28.8% -> 3.3%; finished
+    turns waited +15 ms on average."""
+    from app.pipeline.turn_model import p_done
+    p = p_done(ctx, text)
+    parts = _SENTENCE_END.split(text.strip())
+    if p is not None and len(parts) > 1 and len(parts[-1].split()) >= 2:
+        q = p_done(ctx, parts[-1])
+        if q is not None:
+            p = min(p, q)
+    return p
+
+
 def silence_budget_ms(text: str, ctx: str = "", human_is_pitching: bool = False) -> int:
     """Silence to wait before replying. The trained detector (turn_model) decides when it is confident, given what
     the agent just asked; otherwise the rule above. It can only shorten the wait on clear answers ("हां" to a
     question, "बीस मीटर" to "कितने मीटर?") and lengthen it on clear mid-sentence pauses ("मुझे 500", "और")."""
     from app.pipeline.turn_model import p_done
-    p = p_done(ctx, text) if settings.turn_model else None
+    p = _p_done_turn(ctx, text) if settings.turn_model else None
+    words = re.sub(r"[^\wऀ-ॿ]", " ", text or "").split()
+    if words and words[-1] in _HALF_VERB:
+        return settings.endpoint_silence_incomplete_ms
     if human_is_pitching:
         # practice calls: the HUMAN is the salesperson, pausing between sentences of a pitch. Never reply faster
         # than usual (the detector was trained on short caller answers); only wait longer on "और…"/"तो…".

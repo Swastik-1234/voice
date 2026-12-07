@@ -21,7 +21,7 @@ import copy
 import re
 
 from app.agent.entities import extract_quantities, extract_range, norm_unit, same_quantity
-from app.agent.knowledge import CATALOG, match_city, search_catalog
+from app.agent.knowledge import CATALOG, match_cities, match_city, romanise_trade_words, search_catalog
 
 FIELDS = ("product", "specs", "quantity", "city", "timeline", "purpose")
 MAX_SPEC_QUESTIONS = 2
@@ -46,7 +46,7 @@ TIMELINE = re.compile(r"(आज|कल|परसों|हफ्ते|हफ़
                       r"today|tomorrow|week|month|\bdays?\b|urgent|asap|immediate|turant|hafte|mahine|अगले)", re.I)
 PURPOSE = {"own_use": re.compile(r"(खुद|अपने (लिए|इस्तेमाल|यूज़|यूज)|own use|khud|apne use|factory|फैक्ट्री|कंपनी|company|"
                                  r"प्रोजेक्ट|project|साइट|site)", re.I),
-           "resale": re.compile(r"(रीसेल|resale|बेचने|बेचना|dukaan|दुकान|shop|trading|ट्रेडिंग|डीलर|dealer|आगे बेच)", re.I)}
+           "resale": re.compile(r"(रीसेल|रिसेल|resale|resell|re-sell|बेचने|बेचना|dukaan|दुकान|shop|trading|ट्रेडिंग|डीलर|dealer|आगे बेच)", re.I)}
 
 
 def _words(text: str) -> list[str]:
@@ -156,6 +156,50 @@ def _same(a: dict | None, b: dict | None) -> bool:
     return same_quantity(a, b)
 
 
+NEG = re.compile(r"^(नहीं|नही|नहि|nahi|nahin|nai|not|no|मत)$", re.I)
+TIME_UNIT = re.compile(r"^(दिन|दिनों|din|days?|हफ्ते|हफ़्ते|हफ्ता|hafte|weeks?|महीने|महीना|महीनों|mahine|months?|साल|"
+                       r"saal|years?|घंटे|घंटा|ghante|hours?|मिनट|minutes?|तारीख|tarikh|date)$", re.I)
+
+
+def _words_of(text: str) -> list[str]:
+    return re.findall(r"[\w\u0900-\u097F]+", text or "")
+
+
+def _without_time_spans(text: str) -> str:
+    """ "दस दिन के अंदर" is a timeline, not ten machines (2026-12-07 live call): drop a number followed by a time unit."""
+    words = _words_of(text)
+    drop = {i for i in range(len(words) - 1) if TIME_UNIT.match(words[i + 1]) and extract_quantities(words[i])}
+    if not drop:
+        return text
+    return " ".join(w for i, w in enumerate(words) if i not in drop and i - 1 not in drop)
+
+
+def named_products(text: str) -> list[str]:
+    """Catalogue products the caller actually NAMED: every word of an alias (3+ letters) must be in their words.
+    A whole-sentence fuzzy score is not enough: "उड़ीसा का रावरकेला" scored 86 against "गत्ते का डिब्बा" (Corrugated
+    Box) and "Side panel" against "LED Panel Light", and the product switched mid-call (2026-12-07 live call)."""
+    from rapidfuzz import fuzz
+    variants = [[w.lower() for w in _words_of(t)] for t in {text, romanise_trade_words(text)}]
+
+    def named(said: list[str], alias: str) -> bool:
+        toks = _words_of(alias.lower())
+        if not toks:
+            return False
+        joined = f" {' '.join(said)} "
+        if f" {' '.join(toks)} " in joined and len("".join(toks)) >= 3:
+            return True                                  # the alias, word for word ("tmt bar", "सोलर पैनल", "rod")
+        long_ = [t for t in toks if len(t) >= 3]         # else every real word of it, allowing an STT slip in long ones
+        return len(long_) >= 2 and max(map(len, long_)) >= 5 and all(
+            any(w == t or (len(t) >= 5 and fuzz.ratio(w, t) >= 88) for w in said) for t in long_)
+
+    return [item["name"] for item in CATALOG
+            if any(named(said, a) for said in variants for a in [item["name"], *item["aliases"]])]
+
+
+def _negated_after(words: list[str], i: int, span: int = 3) -> bool:
+    return any(NEG.match(w) for w in words[i + 1:i + 1 + span])
+
+
 def observe(state: dict, caller_text: str, last_agent: str, ctx: dict | None = None) -> dict:
     """Pure: the state after the agent said `last_agent` and the caller answered `caller_text`."""
     st = copy.deepcopy(state)
@@ -174,15 +218,16 @@ def observe(state: dict, caller_text: str, last_agent: str, ctx: dict | None = N
     yes, no = affirmative(caller_text), negative(caller_text)
 
     # --- product: a catalogue item named by the caller; a yes to "आपको X ही चाहिए?" confirms the enquiry's product
-    hits = [h for h in search_catalog(caller_text) if h["score"] >= 80]
-    if hits:
-        name = hits[0]["name"]
-        if name != st["product"]["value"]:
-            st["product"] = {**_f(name, "heard", "caller"), "asked": st["product"]["asked"]}
-            st["specs"] = {**_f({}, "empty"), "value": {}}
-            st["quantity"] = {**st["quantity"], **({"status": "heard"} if st["quantity"]["status"] == "confirmed" else {})}
-        else:
+    hits = named_products(caller_text)
+    complaint = no or "?" in caller_text          # "corrugated box कहाँ से आ गया?" is not a yes to corrugated box
+    if hits and st["product"]["value"] in hits:
+        if not complaint:
             st["product"]["status"] = "confirmed"
+    elif hits and not complaint:
+        name = hits[0]
+        st["product"] = {**_f(name, "heard", "caller"), "asked": st["product"]["asked"]}
+        st["specs"] = {**_f({}, "empty"), "value": {}}
+        st["quantity"] = {**st["quantity"], **({"status": "heard"} if st["quantity"]["status"] == "confirmed" else {})}
     elif st["product"]["status"] == "heard" and yes and not rb and "?" in (last_agent or ""):
         st["product"]["status"] = "confirmed"        # usually the opening "X के लिए इन्क्वायरी की थी ... ?" -> "हाँ जी"
     if spec_q and len(_words(caller_text)) >= 1 and not no:
@@ -195,7 +240,7 @@ def observe(state: dict, caller_text: str, last_agent: str, ctx: dict | None = N
     # a number answering a SPEC question ("छह kg वाला" for the pressure class, "4 इंच") is not the order quantity
     spec_answer = spec_q and not ({"unit", "readback"} & asked)     # "pressure class कितना?" is still a spec question
     prev_q = q["value"] or ({"unit": q["last_unit"]} if q.get("last_unit") else None)
-    heard_q = None if spec_answer else _quantity_from(caller_text, st["product"]["value"], prev_q)
+    heard_q = None if spec_answer else _quantity_from(_without_time_spans(caller_text), st["product"]["value"], prev_q)
     if rb and no and not heard_q:
         unit = (q["value"] or {}).get("unit")
         st["quantity"] = {**_f(), "asked": q["asked"], "readbacks": q["readbacks"], "last_unit": unit}   # "नहीं" to the read-back
@@ -223,9 +268,19 @@ def observe(state: dict, caller_text: str, last_agent: str, ctx: dict | None = N
         if named and named[0].lower() == str(st["city"]["value"]).lower() and not rb:
             asked.add("city")
             st["city"]["asked"] += 1
-    city = match_city(caller_text, [ctx.get("city")] if ctx and ctx.get("city") else None)
-    if city:
-        st["city"] = {**st["city"], "value": city[0], "status": "confirmed", "src": "caller"}
+    words = _words_of(caller_text)
+    mentions = match_cities(caller_text, [ctx.get("city")] if ctx and ctx.get("city") else None)
+    rejected = set(st["city"].get("rejected") or [])
+    # "लुधियाना में नहीं चाहिए, राउरकेला में" names Ludhiana to REFUSE it (2026-12-07: the tracker confirmed it)
+    said_no = {c for c, w, i in mentions if _negated_after(words, i + len(w.split()) - 1)}
+    taken = [c for c, w, i in mentions if c not in said_no]
+    rejected |= said_no
+    if said_no:
+        st["city"]["rejected"] = sorted(rejected)
+    if taken:
+        st["city"] = {**st["city"], "value": taken[-1], "status": "confirmed", "src": "caller"}
+    elif said_no and st["city"]["value"] in said_no:
+        st["city"] = {**st["city"], "value": None, "status": "empty", "src": None}   # ask the city afresh
     elif "city" in asked and yes and st["city"]["value"]:
         said = match_city(last_agent or "", [st["city"]["value"]])
         if said and said[0].lower() == str(st["city"]["value"]).lower():
@@ -234,10 +289,10 @@ def observe(state: dict, caller_text: str, last_agent: str, ctx: dict | None = N
     if ("timeline" in asked and _words(caller_text) and not no) or (TIMELINE.search(caller_text)
                                                                      and st["timeline"]["status"] == "empty"):
         st["timeline"] = {**st["timeline"], "value": caller_text.strip()[:60], "status": "confirmed", "src": "caller"}
-    for kind, rx in PURPOSE.items():
-        if rx.search(caller_text) and (("purpose" in asked) or st["purpose"]["status"] == "empty"):
-            st["purpose"] = {**st["purpose"], "value": kind, "status": "confirmed", "src": "caller"}
-            break
+    # the LAST mention wins: "मैं खुद के लिए रखकर क्या करूंगा? मैं resale ही करूंगा" is resale (2026-12-07 live call)
+    found = [(m.start(), kind) for kind, rx in PURPOSE.items() for m in rx.finditer(caller_text)]
+    if found and (("purpose" in asked) or st["purpose"]["status"] == "empty" or st["purpose"]["src"] == "extractor"):
+        st["purpose"] = {**st["purpose"], "value": max(found)[1], "status": "confirmed", "src": "caller"}
     return st
 
 
@@ -261,6 +316,10 @@ def merge_extractor(state: dict, slots: dict) -> dict:
         v = slots.get(k)
         if v not in (None, "", [], {}) and st[k]["status"] == "empty":
             st[k] = {**st[k], "value": v, "status": "heard", "src": "extractor"}
+    c = slots.get("city")
+    if isinstance(c, str) and c.strip() and st["city"]["status"] == "empty" and not st["city"]["value"] \
+            and c.strip().lower() not in {x.lower() for x in st["city"].get("rejected") or []}:
+        st["city"] = {**st["city"], "value": c.strip(), "status": "heard", "src": "extractor"}   # read back, then confirmed
     q = slots.get("quantity")
     if isinstance(q, dict) and q.get("value") is not None and st["quantity"]["value"] is None:
         # our parser missed it (a misspelt number word, "पंचास") but the extractor's value survived the grounding check

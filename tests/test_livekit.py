@@ -20,8 +20,8 @@ def test_session_endpoint_issues_a_room_scoped_token_and_starts_the_agent(monkey
     _on(monkeypatch)
     started = []
 
-    async def fake_run(worker, url, token, start, caller, max_wait_s=30.0):
-        started.append((url, jwt.decode(token, options={"verify_signature": False}), start, caller))
+    async def fake_run(worker, url, token, start, caller, max_wait_s=30.0, prewarm=False):
+        started.append((url, jwt.decode(token, options={"verify_signature": False}), start, caller, prewarm))
     monkeypatch.setattr(L, "run_agent", fake_run)
     with TestClient(platform_env.app) as c:
         assert c.get("/api/modes").json()["livekit"] is True
@@ -29,7 +29,10 @@ def test_session_endpoint_issues_a_room_scoped_token_and_starts_the_agent(monkey
         claims = jwt.decode(r["token"], "secret-for-tests-0123456789abcdef", algorithms=["HS256"])
         assert claims["video"]["room"] == r["room"] and claims["video"]["roomJoin"] and claims["sub"] == r["identity"]
         assert claims["exp"] - claims["nbf"] <= 900                                        # 15 minutes
-        url, agent, start, caller = started[0]
+        url, agent, start, caller, prewarm = started[0]
+        assert prewarm is False
+        w = c.post("/api/livekit/session", json={"mode": "trainer", "scenario": "sunil_angry", "prewarm": True}).json()
+        assert w["prewarm"] is True and started[-1][4] is True                     # joins now, starts on "begin"
         assert agent["video"]["room"] == r["room"] and agent["sub"] == "asha" and caller == r["identity"]
         assert start["agent_id"] == "agt_sunil_angry" and url == "ws://lk:7880"
         assert c.post("/api/livekit/session", json={"agent_id": "agt_nope"}).status_code == 404

@@ -27,9 +27,9 @@ impair() {   # NETEM="" = clean; otherwise applied caller -> servers and servers
 while IFS='|' read -r name NETEM; do
   echo "== $name: ${NETEM:-no impairment}"
   impair
-  for t in websocket webrtc; do
+  for t in ${TRANSPORTS:-websocket webrtc webrtc-prewarm}; do
     $C exec -T client python scripts/netlab_measure.py --transport "$t" --n "$N" 2>/dev/null </dev/null | grep '^{' | \
-      python3 -c "import sys,json; [print(json.dumps({**json.loads(l), 'condition': '$name', 'netem': '$NETEM'})) for l in sys.stdin]" | tee -a "$OUT"
+      python3 -c "import sys,json; [print(json.dumps({**json.loads(l), 'condition': '$name', 'netem': '$NETEM'})) for l in sys.stdin]" | tee -a "$OUT" || echo "  ($t: no result)"
   done
 done <<'CONDS'
 clean|

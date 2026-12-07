@@ -122,8 +122,15 @@ def to_pcm16(frame) -> bytes:
     return bytes(data) if not isinstance(data, np.ndarray) else data.astype(np.int16).tobytes()
 
 
-async def run_agent(worker, url: str, token: str, start: dict, caller_identity: str, max_wait_s: float = 30.0):
-    """Join the room as the agent, wait for the caller, run the call to its end. Returns the saved record or None."""
+PREWARM_IDLE_S = 90.0                # a pre-warmed room nobody starts is released after this
+
+
+async def run_agent(worker, url: str, token: str, start: dict, caller_identity: str, max_wait_s: float = 30.0,
+                    prewarm: bool = False):
+    """Join the room as the agent, wait for the caller, run the call to its end. Returns the saved record or None.
+
+    prewarm: the browser joined BEFORE the user pressed Start (connection, ICE and DTLS already done in the background);
+    the agent says {"type": "agent_ready"} and waits for {"type": "begin"}, so Start costs no network setup at all."""
     from livekit import rtc
 
     from app.config import settings
@@ -131,6 +138,7 @@ async def run_agent(worker, url: str, token: str, start: dict, caller_identity: 
     room = rtc.Room()
     caller_audio: asyncio.Queue = asyncio.Queue()
     ended = asyncio.Event()            # the call is over (caller pressed End, hung up, or left)
+    begin = asyncio.Event()            # prewarm: the caller pressed Start
     left = asyncio.Event()             # the caller left the room: nobody is waiting for the scorecard
 
     def on_track(track, publication, participant):
@@ -148,6 +156,8 @@ async def run_agent(worker, url: str, token: str, start: dict, caller_identity: 
             return
         if packet.topic == TOPIC and d.get("type") == "end":
             ended.set()
+        elif packet.topic == TOPIC and d.get("type") == "begin":
+            begin.set()
 
     room.on("track_subscribed", on_track)
     room.on("data_received", on_data)
@@ -172,6 +182,29 @@ async def run_agent(worker, url: str, token: str, start: dict, caller_identity: 
             worker.reserved = max(0, worker.reserved - 1)
             return None
         await asyncio.sleep(0.1)
+    if prewarm:
+        # repeated until Start: one message sent before the caller's data channel is open is lost for good, and on a
+        # lossy line that left 5 of 6 lab calls waiting 60 s for a line that was ready (netlab, 2026-12-07)
+        async def announce():
+            while not (begin.is_set() or ended.is_set()):
+                try:
+                    await bridge.publish({"type": "agent_ready"})
+                except Exception:
+                    pass
+                await asyncio.sleep(1.0)
+        announcer = asyncio.ensure_future(announce())
+        try:
+            await asyncio.wait_for(asyncio.wait([asyncio.ensure_future(begin.wait()), asyncio.ensure_future(ended.wait())],
+                                                return_when=asyncio.FIRST_COMPLETED), PREWARM_IDLE_S)
+        except asyncio.TimeoutError:
+            pass
+        announcer.cancel()
+        if not begin.is_set():
+            log.info("livekit: pre-warmed room %s released (not started)", room.name)
+            await bridge.close()
+            await room.disconnect()
+            worker.reserved = max(0, worker.reserved - 1)
+            return None
     run = CallRun(worker, start, bridge.send_json, bridge.send_audio, source="live", transport="livekit")
     worker.reserved -= 1
     worker.active[id(run)] = run

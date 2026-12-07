@@ -140,6 +140,7 @@ fetch("/api/modes").then(r => { if (r.status === 401) { unlock(); throw new Erro
   modes = d.modes; plan = d.plan;
   loadMe();
   setupTransport(!!d.livekit);
+  setTimeout(prewarmWebRTC, 500);
   if (!d.call_library) {          // CALL_LIBRARY=off: recordings and transcripts are never served
     document.querySelector('.nav a[data-page="library"]').remove();
     PAGES.splice(PAGES.indexOf("library"), 1); PAGES.splice(PAGES.indexOf("detail"), 1);
@@ -198,7 +199,7 @@ fetch("/api/control").then(r => r.json()).then(c => {
 document.querySelectorAll("#modes button").forEach(b => b.onclick = () => {
   if (ws) return;
   document.querySelectorAll("#modes button").forEach(x => x.classList.toggle("on", x === b));
-  mode = b.dataset.mode; fillPersonas(); renderLead({});
+  mode = b.dataset.mode; fillPersonas(); renderLead({}); prewarmWebRTC();
 });
 function selected() { return (modes[mode] || []).find(x => x.id === scenario) || {}; }
 function personaName(s = selected()) { return mode === "trainer" ? (s.name || "The supplier") : String(s.label || "").split(" · ")[0]; }
@@ -223,7 +224,7 @@ function fillPersonas() {
   document.querySelectorAll("#personas .persona").forEach(b => b.onclick = () => {
     if (ws) return;
     document.querySelectorAll("#personas .persona").forEach(x => x.classList.toggle("on", x === b));
-    scenario = b.dataset.id; renderBrief(); idleHead();
+    scenario = b.dataset.id; renderBrief(); idleHead(); prewarmWebRTC();
   });
   $("leadTitle").textContent = mode === "trainer" ? "Supplier mood" : mode === "seller_pitch" ? "Deal notes" : "Lead capture";
   $("tabBrief").classList.toggle("hidden", mode !== "trainer");
@@ -352,39 +353,75 @@ function setupTransport(enabled) {
   if (!enabled) { transport = "ws"; return; }
   try { transport = localStorage.getItem("transport") === "webrtc" ? "webrtc" : "ws"; } catch (_) {}
   const paint = () => { box.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.t === transport));
-    $("transportHint").textContent = transport === "webrtc" ? "Opus over UDP · ~8× less data" : "raw audio over TCP"; };
+    $("transportHint").textContent = transport === "webrtc" ? "Opus over UDP · ~4× less data" : "raw audio over TCP"; };
   box.querySelectorAll("button").forEach(b => b.onclick = () => { if (ws || lkRoom) return; transport = b.dataset.t;
-    try { localStorage.setItem("transport", transport); } catch (_) {} paint(); });
+    try { localStorage.setItem("transport", transport); } catch (_) {} paint(); transport === "webrtc" ? prewarmWebRTC() : dropWarm(); });
   paint();
 }
-async function startCallWebRTC() {
-  // WebRTC through LiveKit: the server creates a room, its agent joins, we join with a 15-minute token. Same agent,
-  // same call engine; transcripts, lead and events arrive as data messages and go through onEvent like on the WebSocket.
-  if (!window.LivekitClient) { toast("WebRTC library did not load. Check your connection or use the Internet line.", "bad"); return stopLocal(); }
-  const LK = window.LivekitClient;
-  const r = await fetch("/api/livekit/session", { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ mode, agent_id: scenario, vary: varyDetails() }) });
-  const s = await r.json().catch(() => ({}));
-  if (!r.ok) { toast(s.detail || "Could not start the WebRTC call.", "bad"); return stopLocal(); }
-  lkRoom = new LK.Room({ adaptiveStream: false, dynacast: false,
-    audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
-  lkRoom.on(LK.RoomEvent.DataReceived, (payload, participant, kind, topic) => {
+// WebRTC is connected BEFORE Start (pre-warm): picking an agent quietly joins a room, the agent joins too, and the
+// signalling, ICE and DTLS handshakes finish in the background. Start then only publishes the mic and says "begin",
+// so the first words come as fast as on the WebSocket line (on a lossy network the setup took 3-7 s when it ran after
+// Start). A warm room nobody starts is released by the server after 90 s and re-warmed on the next pick.
+let lkWarm = null, warmTimer = null;
+function lkWire(room, LK) {
+  room.on(LK.RoomEvent.DataReceived, (payload, participant, kind, topic) => {
     if (topic !== "asha") return;
-    try { onEvent(JSON.parse(new TextDecoder().decode(payload))); } catch (_) {}
+    let m; try { m = JSON.parse(new TextDecoder().decode(payload)); } catch (_) { return; }
+    if (m.type === "agent_ready") { if (lkWarm && lkWarm.room === room) { lkWarm.ready = true; $("transportHint").textContent = "WebRTC line ready"; } return; }
+    if (lkRoom === room) onEvent(m);
   });
-  lkRoom.on(LK.RoomEvent.TrackSubscribed, (track) => {
+  room.on(LK.RoomEvent.TrackSubscribed, (track) => {
     if (track.kind !== "audio") return;
     const el = track.attach(); el.id = "lkAudio"; el.autoplay = true; document.body.appendChild(el);
-    try { playCtx.createMediaStreamSource(new MediaStream([track.mediaStreamTrack])).connect(playAnalyser); } catch (_) {}   // orb only
+    room._agentTrack = track;
+    if (playCtx && playAnalyser) { try { playCtx.createMediaStreamSource(new MediaStream([track.mediaStreamTrack])).connect(playAnalyser); } catch (_) {} }
   });
-  lkRoom.on(LK.RoomEvent.ParticipantDisconnected, (p) => { if (p.identity === "asha") stopLocal(); });   // agent done (after the scorecard)
-  lkRoom.on(LK.RoomEvent.Disconnected, () => { document.querySelectorAll("#lkAudio").forEach(e => e.remove()); lkRoom = null; stopLocal(); });
+  room.on(LK.RoomEvent.ParticipantDisconnected, (p) => { if (p.identity === "asha") { if (lkRoom === room) stopLocal(); else dropWarm(); } });
+  room.on(LK.RoomEvent.Disconnected, () => { if (lkRoom === room) { document.querySelectorAll("#lkAudio").forEach(e => e.remove()); lkRoom = null; stopLocal(); } });
+}
+function dropWarm() {
+  clearTimeout(warmTimer);
+  if (lkWarm) { const r = lkWarm.room; lkWarm = null; r.disconnect().catch(() => {}); document.querySelectorAll("#lkAudio").forEach(e => e.remove()); }
+}
+async function prewarmWebRTC() {
+  if (transport !== "webrtc" || ws || lkRoom || !scenario || !window.LivekitClient) return;
+  if (lkWarm && lkWarm.agent === scenario && lkWarm.mode === mode) return;
+  dropWarm();
+  const LK = window.LivekitClient, want = { agent: scenario, mode };
+  $("transportHint").textContent = "connecting WebRTC…";
+  const r = await fetch("/api/livekit/session", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ mode, agent_id: scenario, vary: varyDetails(), prewarm: true }) }).catch(() => null);
+  if (!r || !r.ok || scenario !== want.agent || mode !== want.mode) return;        // the pick changed meanwhile
+  const s = await r.json();
+  const room = new LK.Room({ adaptiveStream: false, dynacast: false,
+    audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+  lkWarm = { room, agent: want.agent, mode: want.mode, ready: false };
+  lkWire(room, LK);
+  try { await room.connect(s.url, s.token); } catch (_) { dropWarm(); return; }
+  warmTimer = setTimeout(() => { dropWarm(); $("transportHint").textContent = "Opus over UDP"; }, 85000);   // the server lets go at 90 s
+}
+async function startCallWebRTC() {
+  if (!window.LivekitClient) { toast("WebRTC library did not load. Check your connection or use the Internet line.", "bad"); return stopLocal(); }
+  const LK = window.LivekitClient;
+  if (lkWarm && lkWarm.agent === scenario && lkWarm.mode === mode && lkWarm.room.state === "connected") {
+    lkRoom = lkWarm.room; lkWarm = null; clearTimeout(warmTimer);          // the warm line: no setup left to do
+  } else {
+    dropWarm();
+    const r = await fetch("/api/livekit/session", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ mode, agent_id: scenario, vary: varyDetails(), prewarm: true }) });
+    const s = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(s.detail || "Could not start the WebRTC call.", "bad"); return stopLocal(); }
+    lkRoom = new LK.Room({ adaptiveStream: false, dynacast: false,
+      audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    lkWire(lkRoom, LK);
+    try { await lkRoom.connect(s.url, s.token); } catch (e) { toast("Could not join the WebRTC call: " + (e.message || e), "bad"); return stopLocal(); }
+  }
+  if (lkRoom._agentTrack) { try { playCtx.createMediaStreamSource(new MediaStream([lkRoom._agentTrack.mediaStreamTrack])).connect(playAnalyser); } catch (_) {} }
   try {
-    await lkRoom.connect(s.url, s.token);
     await lkRoom.localParticipant.setMicrophoneEnabled(true);
   } catch (e) {
     const mic = e && (e.name === "NotAllowedError" || /permission|denied/i.test(e.message || ""));
-    toast(mic ? "Microphone blocked. Allow mic access for this site and try again." : "Could not join the WebRTC call: " + (e.message || e), "bad");
+    toast(mic ? "Microphone blocked. Allow mic access for this site and try again." : "Could not start the microphone: " + (e.message || e), "bad");
     try { await lkRoom.disconnect(); } catch (_) {} return;
   }
   const pub = [...lkRoom.localParticipant.audioTrackPublications.values()][0];
@@ -395,6 +432,7 @@ async function startCallWebRTC() {
     micCtx.createMediaStreamSource(micStream).connect(micAnalyser);
     setMuted(false);
   }
+  await lkRoom.localParticipant.publishData(new TextEncoder().encode(JSON.stringify({ type: "begin" })), { reliable: true, topic: "asha" });
 }
 async function startCall() {
   resetCall();
@@ -439,7 +477,8 @@ function endCall() {
 }
 function stopMic() { if (micStream) micStream.getTracks().forEach(t => t.stop()); if (micCtx) micCtx.close(); micStream = micCtx = micAnalyser = null; }
 function stopLocal() {
-  if (lkRoom) { const r = lkRoom; lkRoom = null; r.disconnect().catch(() => {}); document.querySelectorAll("#lkAudio").forEach(e => e.remove()); }
+  if (lkRoom) { const r = lkRoom; lkRoom = null; r.disconnect().catch(() => {}); document.querySelectorAll("#lkAudio").forEach(e => e.remove());
+    setTimeout(prewarmWebRTC, 1500); }
   stopMic(); clearInterval(timerId); clearInterval(reportTimer); clearInterval(pingTimer); ws = null;
   $("callLabel").textContent = "Start call"; $("callBtn").classList.remove("danger"); $("callBtn").disabled = false;
   $("setup").classList.remove("locked"); $("muteBtn").disabled = true; setMuted(false); $("timer").classList.remove("live");
@@ -625,7 +664,7 @@ function fmtVal(v) {
   if (Array.isArray(v)) return v.join(", ");
   if (typeof v === "object" && "value" in v) return v.value == null ? null : `${Number(v.value).toLocaleString("en-IN")} ${v.unit || ""}`;
   if (typeof v === "object") return Object.values(v).join(", ");
-  return String(v);
+  return { own_use: "Own use", resale: "Resale" }[v] || String(v);     // a caller read "own_use" off the panel as "O news"
 }
 function renderBrief() {
   if (mode !== "trainer" || !plan) { $("brief").innerHTML = ""; return; }

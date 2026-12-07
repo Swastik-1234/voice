@@ -148,13 +148,24 @@ def confusable_with(product: str) -> str | None:
 
 
 CITIES = ["Indore", "Ludhiana", "Surat", "Nagpur", "Pune", "Delhi", "Mumbai", "Ahmedabad", "Jaipur", "Kanpur",
-          "Rajkot", "Coimbatore", "Tiruppur", "Kolkata", "Chennai", "Hyderabad", "Bengaluru", "Noida", "Lucknow"]
+          "Rajkot", "Coimbatore", "Tiruppur", "Kolkata", "Chennai", "Hyderabad", "Bengaluru", "Noida", "Lucknow",
+          # 2026-12-07 live call: "उड़ीसा का रावरकेला" was not a city we knew, so the enquiry's Ludhiana stayed
+          "Rourkela", "Bhubaneswar", "Cuttack", "Patna", "Ranchi", "Jamshedpur", "Raipur", "Bhopal", "Vadodara",
+          "Nashik", "Gurugram", "Faridabad", "Ghaziabad", "Varanasi", "Amritsar", "Jalandhar", "Chandigarh",
+          "Visakhapatnam", "Vijayawada", "Madurai", "Kochi", "Guwahati", "Meerut", "Bhiwandi"]
 
 
 CITY_HI = {"इंदौर": "Indore", "लुधियाना": "Ludhiana", "सूरत": "Surat", "नागपुर": "Nagpur", "पुणे": "Pune",
            "दिल्ली": "Delhi", "मुंबई": "Mumbai", "अहमदाबाद": "Ahmedabad", "जयपुर": "Jaipur", "कानपुर": "Kanpur",
-           "राजकोट": "Rajkot", "कोयंबटूर": "Coimbatore", "तिरुपुर": "Tiruppur", "कोलकाता": "Kolkata", "चेन्नई": "Chennai",
-           "हैदराबाद": "Hyderabad", "बेंगलुरु": "Bengaluru", "नोएडा": "Noida", "लखनऊ": "Lucknow"}
+           "राजकोट": "Rajkot", "कोयंबटूर": "Coimbatore", "तिरुपुर": "Tiruppur", "कोलकाता": "Kolkata", "कलकत्ता": "Kolkata", "calcutta": "Kolkata", "चेन्नई": "Chennai",
+           "हैदराबाद": "Hyderabad", "बेंगलुरु": "Bengaluru", "नोएडा": "Noida", "लखनऊ": "Lucknow",
+           "राउरकेला": "Rourkela", "रावरकेला": "Rourkela", "राउरकेल्ला": "Rourkela", "raurkela": "Rourkela",
+           "भुवनेश्वर": "Bhubaneswar", "कटक": "Cuttack", "पटना": "Patna", "रांची": "Ranchi", "जमशेदपुर": "Jamshedpur",
+           "रायपुर": "Raipur", "भोपाल": "Bhopal", "वडोदरा": "Vadodara", "नासिक": "Nashik", "गुरुग्राम": "Gurugram",
+           "गुड़गांव": "Gurugram", "gurgaon": "Gurugram", "फरीदाबाद": "Faridabad", "गाज़ियाबाद": "Ghaziabad",
+           "गाजियाबाद": "Ghaziabad", "वाराणसी": "Varanasi", "बनारस": "Varanasi", "अमृतसर": "Amritsar",
+           "जालंधर": "Jalandhar", "चंडीगढ़": "Chandigarh", "विशाखापत्तनम": "Visakhapatnam", "विजयवाड़ा": "Vijayawada",
+           "मदुरै": "Madurai", "कोच्चि": "Kochi", "गुवाहाटी": "Guwahati", "मेरठ": "Meerut", "भिवंडी": "Bhiwandi"}
 
 
 def _skeleton(word: str) -> str:
@@ -167,24 +178,50 @@ def _skeleton(word: str) -> str:
     return re.sub(r"[aeiouyhw]", "", w)
 
 
-def match_city(text: str, extra: list[str] | None = None) -> tuple[str, str] | None:
-    """City named in the caller's words -> (city, word heard). STT turns "Indore" into "Indoor" or "इंदोर"; an
-    exact-match agent then re-asks the city three times (seen on a live call)."""
+def match_cities(text: str, extra: list[str] | None = None) -> list[tuple[str, str, int]]:
+    """Every city named in the caller's words, in order -> [(city, word heard, word index)]. STT turns "Indore" into
+    "Indoor" or "इंदोर", and splits names it does not know ("राउर किला" for राउरकेला): adjacent word pairs are
+    tried too."""
     from rapidfuzz import fuzz
-    names = {c.lower(): c for c in CITIES + (extra or [])}
+    names = {c.lower(): c for c in CITIES + [x for x in (extra or []) if x]}
     names.update(CITY_HI)
-    for w in re.findall(r"[\w\u0900-\u097F]+", text):
+    words = re.findall(r"[\w\u0900-\u097F]+", text)
+
+    def hit(w: str, pair: bool = False) -> str | None:
         if len(w) < 4:
-            continue
+            return None
         sk = _skeleton(w)
+        deva = bool(re.search(r"[\u0900-\u097F]", w))
+        need = (4 if pair else (2 if deva else 3))         # a joined pair must carry a long skeleton to count
         for key, city in names.items():
             # skeleton match needs 3+ consonants AND the same first letter: "apne"/"open" must not become Pune,
             # "अंदर" must not become Indore (swept over 1,761 simulated caller lines)
             if (w.lower() == key or fuzz.ratio(w.lower(), key) >= 90
-                    or (len(sk) >= (2 if re.search(r"[\u0900-\u097F]", w) else 3)
-                        and sk == _skeleton(key) and w.lower()[0] == key[0])):
-                return city, w
-    return None
+                    or (len(sk) >= need and sk == _skeleton(key) and w.lower()[0] == key[0])):
+                return city
+        return None
+
+    out, i = [], 0
+    while i < len(words):
+        c = hit(words[i])
+        if c:
+            out.append((c, words[i], i))
+            i += 1
+            continue
+        if i + 1 < len(words) and re.search(r"[\u0900-\u097F]", words[i]):
+            c = hit(words[i] + words[i + 1], pair=True)
+            if c:
+                out.append((c, f"{words[i]} {words[i + 1]}", i))
+                i += 2
+                continue
+        i += 1
+    return out
+
+
+def match_city(text: str, extra: list[str] | None = None) -> tuple[str, str] | None:
+    """The first city named -> (city, word heard)."""
+    m = match_cities(text, extra)
+    return (m[0][0], m[0][1]) if m else None
 
 
 # English words buyers use inside Hindi sentences. With the STT in Hindi mode, unboosted English words get

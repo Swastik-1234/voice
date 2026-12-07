@@ -148,3 +148,45 @@ def test_a_devanagari_spec_question_and_an_impossible_unit():
     assert st["quantity"]["value"] is None and st["specs"]["asked"] == 1
     st = say(pb, "बारह पीस", "कितना चाहिए?")
     assert st["quantity"]["value"] == {"value": 12.0, "unit": None} and T.next_step(st)[0] == "ask_unit"
+
+
+def test_live_call_163749_lead_form_follows_the_callers_words():
+    # live call 20261207-163749 (WebRTC): the form ended as "LED Panel Light, corugated box, 10 pieces, Ludhiana,
+    # own_use" for a lockstitch overhead machine, one piece, to Rourkela, for resale. Every turn below is verbatim.
+    pb = pb_for("Industrial Sewing Machine")
+    say(pb, "Flat lock नहीं चाहिए बस lock stitcher overhead कर दीजिए. सबके एक एक piece.", "कितनी पीस मशीन")
+    # refusing the enquiry's city while naming the right one (STT split राउरकेला into two words)
+    st = say(pb, "लुधियाना में नहीं चाहिए मुझे तो राउर किला में चाहिए आप थोड़ा fast बोलिए ना",
+             "जी। डिलीवरी लुधियाना में चाहिए, सही?")
+    assert st["city"]["value"] == "Rourkela" and st["city"]["status"] == "confirmed"
+    # a sentence that merely contains "का" must not switch the product to "गत्ते का डिब्बा" (Corrugated Box)
+    st = say(pb, "लुधियाना में नहीं करनी है रावरकेला, उड़ीसा का रावरकेला शहर में करना है.", "डिलीवरी लुधियाना में ही करनी है?")
+    assert st["product"]["value"] == "Industrial Sewing Machine" and st["city"]["value"] == "Rourkela"
+    # "दस दिन के अंदर" is when, not how many
+    st = say(pb, "Maybe अगले महीने या फिर आप अगर दस दिन के अंदर भी करा दोगे तो भी सही रहेगा.", "आपको ये कब तक चाहिए?")
+    assert st["quantity"]["value"] == {"value": 1.0, "unit": "piece"} and st["timeline"]["status"] == "confirmed"
+    # the last mention wins: a rhetorical "खुद के लिए रखकर क्या करूंगा?" is not own use
+    st = say(pb, "Resell के लिए. मैं खुद के लिए रखकर क्या ही करूंगा? मैं resale ही करूंगा.",
+             "अपने इस्तेमाल के लिए चाहिए या resale के लिए?")
+    assert st["purpose"]["value"] == "resale"
+    # "Side panel पर ..." names no LED panel light
+    st = say(pb, "Side panel पर O news दिखा रहा है.", "सॉरी जी")
+    assert st["product"]["value"] == "Industrial Sewing Machine"
+
+
+def test_a_refused_city_is_cleared_and_never_restored():
+    pb = pb_for("Industrial Sewing Machine")
+    st = say(pb, "लुधियाना में नहीं चाहिए", "डिलीवरी लुधियाना में चाहिए, सही?")
+    assert st["city"]["value"] is None and st["city"]["rejected"] == ["Ludhiana"]
+    st = T.merge_extractor(st, {"city": "Ludhiana"})
+    assert st["city"]["value"] is None
+    st = T.merge_extractor(st, {"city": "Rourkela"})
+    assert st["city"] == {**st["city"], "value": "Rourkela", "status": "heard", "src": "extractor"}
+
+
+def test_product_needs_to_be_named_not_fuzzily_resembled():
+    for text, want in [("पीवीसी पाइप चाहिए", ["PVC Pipe"]), ("सरिया चाहिए", ["TMT Bar"]), ("सोलर पैनल चाहिए", ["Solar Panel"]),
+                       ("गत्ते का डिब्बा चाहिए", ["Corrugated Box"]), ("corugated box चाहिए", ["Corrugated Box"]),
+                       ("बोलने का speed थोड़ा तेज़ कीजिए.", []), ("नहीं और एक बार पूछिए.", []),
+                       ("Pologated box यहां से कहां पर आ गया?", []), ("ragging hair और, चाहिए", [])]:
+        assert T.named_products(text) == want, text

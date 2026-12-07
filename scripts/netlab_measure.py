@@ -89,26 +89,45 @@ async def ws_call() -> dict:
             "stall_ms": round(stall_s * 1000), "stalls": stalls, "damaged_ms": damaged * 20 - round(stall_s * 1000) if damaged * 20 > stall_s * 1000 else 0}
 
 
-async def webrtc_call() -> dict:
+async def webrtc_call(prewarm: bool = False) -> dict:
+    """prewarm: join first (as the console does when an agent is picked), wait for agent_ready, THEN press Start;
+    first_audio_ms counts from Start, setup_ms is the background connection time the user never waits for."""
     import httpx
     from livekit import rtc
     t0 = time.monotonic()
     async with httpx.AsyncClient(timeout=20) as c:
-        s = (await c.post(f"{APP}/api/livekit/session", json={"mode": "buyer_qualification", "scenario": "PVC Pipe"})).json()
+        s = (await c.post(f"{APP}/api/livekit/session", json={"mode": "buyer_qualification", "scenario": "PVC Pipe",
+                                                              "prewarm": prewarm})).json()
     room, got = rtc.Room(), []
-    first_frame = {}
+    frame_t, ready = [], asyncio.Event()
+
+    def on_data(p):
+        try:
+            if json.loads(p.data).get("type") == "agent_ready":
+                ready.set()
+        except Exception:
+            pass
+    room.on("data_received", on_data)
 
     def on_track(track, pub, part):
         async def listen():
             async for ev in rtc.AudioStream(track, sample_rate=RATE, num_channels=1):
-                first_frame.setdefault("t", time.monotonic() - t0)
-                got.append(np.frombuffer(bytes(ev.frame.data), np.int16).copy())
+                a = np.frombuffer(bytes(ev.frame.data), np.int16).copy()
+                frame_t.append((sum(len(g) for g in got), time.monotonic()))   # (first sample index, arrival)
+                got.append(a)
         asyncio.ensure_future(listen())
     room.on("track_subscribed", on_track)
     await room.connect(s["url"], s["token"])
     src = rtc.AudioSource(16000, 1)
     await room.local_participant.publish_track(rtc.LocalAudioTrack.create_audio_track("mic", src),
                                                rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE))
+    setup_ms = None
+    if prewarm:
+        await asyncio.wait_for(ready.wait(), 60)
+        setup_ms = round((time.monotonic() - t0) * 1000)
+        await asyncio.sleep(1.0)                                     # the user looks at the page, then presses Start
+        t0 = time.monotonic()                                         # the clock the user feels starts here
+        await room.local_participant.publish_data(json.dumps({"type": "begin"}), reliable=True, topic="asha")
     end = time.monotonic() + LISTEN_S
     silence = b"\x00\x00" * 320
     while time.monotonic() < end:
@@ -120,13 +139,24 @@ async def webrtc_call() -> dict:
         return {"transport": "webrtc", "error": "no audio"}
     pcm = np.concatenate(got)
     voice, damaged, first = score(pcm)
-    return {"transport": "webrtc", "first_audio_ms": round((first_frame["t"] + max(first, 0) * 0.02) * 1000),
+    # the first TONE frame's arrival (silence frames arrive from the moment the track is subscribed)
+    # LiveKit delivers 10 ms frames: find the delivered frame that holds the first tone sample
+    first_t = None
+    if first >= 0:
+        want = first * FRAME
+        first_t = next((t for start, t in reversed(frame_t) if start <= want), None)
+    return {"transport": "webrtc-prewarm" if prewarm else "webrtc",
+            "first_audio_ms": round((first_t - t0) * 1000) if first_t is not None else None, "setup_ms": setup_ms,
             "voice_ms": voice * 20, "stall_ms": 0, "stalls": 0, "damaged_ms": damaged * 20}
 
 
 async def main(transport: str, n: int):
     for _ in range(n):
-        r = await (ws_call() if transport == "websocket" else webrtc_call())
+        try:
+            r = await asyncio.wait_for(ws_call() if transport == "websocket" else
+                                       webrtc_call(prewarm=transport == "webrtc-prewarm"), 120)
+        except Exception as e:                       # one bad call is a data point, not the end of the lab
+            r = {"transport": transport, "error": f"{type(e).__name__}: {str(e)[:120]}"}
         if r.get("voice_ms"):
             r["affected_pct"] = round(100 * (r["stall_ms"] + r["damaged_ms"]) / r["voice_ms"], 2)
         print(json.dumps(r), flush=True)
@@ -135,7 +165,7 @@ async def main(transport: str, n: int):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--transport", choices=["websocket", "webrtc"], required=True)
+    ap.add_argument("--transport", choices=["websocket", "webrtc", "webrtc-prewarm"], required=True)
     ap.add_argument("--n", type=int, default=3)
     a = ap.parse_args()
     asyncio.run(main(a.transport, a.n))

@@ -300,10 +300,12 @@ async def livekit_session(request: Request):
     room = f"call-{_s.token_hex(6)}"
     caller = f"caller-{_s.token_hex(4)}"
     agent_token = access_token(settings.livekit_api_key, settings.livekit_api_secret, room, "asha", "Asha", agent=True)
-    asyncio.create_task(run_agent(LOCAL_WORKER, settings.livekit_url, agent_token, msg, caller))
+    prewarm = bool(body.get("prewarm"))                # connect now, start when the user presses Start
+    asyncio.create_task(run_agent(LOCAL_WORKER, settings.livekit_url, agent_token, msg, caller,
+                                  max_wait_s=60.0 if prewarm else 30.0, prewarm=prewarm))
     from app.platform import auth
     await auth.audit(p, "call.webrtc", room, {"agent_id": msg.get("agent_id")})
-    return {"url": settings.livekit_public_url or settings.livekit_url, "room": room, "identity": caller,
+    return {"url": settings.livekit_public_url or settings.livekit_url, "room": room, "identity": caller, "prewarm": prewarm,
             "token": access_token(settings.livekit_api_key, settings.livekit_api_secret, room, caller, p.name or "caller")}
 
 
