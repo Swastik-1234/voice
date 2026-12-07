@@ -139,3 +139,12 @@ def test_extractor_fills_a_quantity_our_parser_missed():
     pb.lead = T.merge_extractor(pb.lead, {"quantity": {"value": 7500, "unit": "meters"}})
     assert pb.lead["quantity"]["value"] == {"value": 7500.0, "unit": "meter"} and pb.lead["quantity"]["status"] == "heard"
     assert T.next_step(pb.lead)[0] == "readback_quantity"
+
+
+def test_a_devanagari_spec_question_and_an_impossible_unit():
+    # live call 2026-12-07: "डायमीटर कितना चाहिए?" -> "12 12." became the quantity, and "पीस" was accepted for TMT bars
+    pb = pb_for("TMT Bar")
+    st = say(pb, "12 12.", "जी, बताइए। TMT बार का डायमीटर कितना चाहिए?")
+    assert st["quantity"]["value"] is None and st["specs"]["asked"] == 1
+    st = say(pb, "बारह पीस", "कितना चाहिए?")
+    assert st["quantity"]["value"] == {"value": 12.0, "unit": None} and T.next_step(st)[0] == "ask_unit"

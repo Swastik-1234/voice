@@ -8,6 +8,7 @@ lead must not depend on the model remembering to call a function. The model's jo
   send_whatsapp   the agent offered WhatsApp                          -> event "whatsapp.requested" (+ drafted text)
   handoff         the caller wanted a human                           -> event "handoff.requested" (+ console alert)
   book_meeting    the seller agent got a meeting time                 -> event "meeting.booked"
+  call_summary    every agent call, complete or not                  -> event "call.ended" (outcome + lead so far)
 
 Delivery: POST to the business's webhook, body JSON, headers X-Asha-Event, X-Asha-Timestamp and
 X-Asha-Signature = "sha256=" + HMAC-SHA256(secret, f"{timestamp}.{body}"). Three attempts with backoff. Without a
@@ -33,7 +34,7 @@ from app.platform import db
 
 log = logging.getLogger("actions")
 EVENTS = {"create_lead": "lead.created", "send_whatsapp": "whatsapp.requested", "handoff": "handoff.requested",
-          "book_meeting": "meeting.booked"}
+          "book_meeting": "meeting.booked", "call_summary": "call.ended"}
 ATTEMPTS, BACKOFF_S, TIMEOUT_S = 3, (1.0, 4.0), 8.0
 
 
@@ -61,6 +62,12 @@ def decide(rec: dict) -> list[tuple[str, dict]]:
         last = next((t.get("text", "") for t in reversed(rec.get("transcript") or []) if t.get("role") == "user"), "")
         out.append(("handoff", {"who": who, "reason": "caller asked for a person or the agent could not help",
                                 "last_caller_words": last[:300], "lead_so_far": lead_of(slots)}))
+    # every agent call, complete or not: the CRM hears about calls that ended early too (with the lead so far)
+    ended = next((e.get("reason") for e in rec.get("events") or [] if e.get("kind") == "call_ended"), "") or "ended"
+    complete = any(t == "create_lead" for t, _ in out)
+    out.append(("call_summary", {"who": who, "mode": rec.get("mode"), "end_reason": ended, "lead_complete": complete,
+                                 "lead_so_far": lead_of(slots), "duration_s": rec.get("duration_s"),
+                                 "turns": len(rec.get("transcript") or [])}))
     if "meeting_booked" in tags and rec.get("mode") == "seller_pitch":
         out.append(("book_meeting", {"who": who, "when": slots.get("next_step") or "", "package": slots.get("recommended_package")}))
     return out

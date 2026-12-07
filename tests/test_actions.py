@@ -21,17 +21,19 @@ def _rec(**kw):
 
 
 def test_decide_is_deterministic_per_call():
-    assert [t for t, _ in actions.decide(_rec())] == ["create_lead"]
+    assert [t for t, _ in actions.decide(_rec())] == ["create_lead", "call_summary"]
     lead = dict(actions.decide(_rec()))["create_lead"]
     assert lead["lead"]["quantity"] == {"value": 2500, "unit": "meter"} and lead["quantity_confirmed"]
     both = _rec(events=[{"kind": "whatsapp"}, {"kind": "handoff"}])
-    assert [t for t, _ in actions.decide(both)] == ["create_lead", "send_whatsapp", "handoff"]
+    assert [t for t, _ in actions.decide(both)] == ["create_lead", "send_whatsapp", "handoff", "call_summary"]
     assert "Suresh" in dict(actions.decide(both))["send_whatsapp"]["text"]
-    assert actions.decide(_rec(slots={"product": "PVC Pipe"})) == []                       # incomplete lead: no lead
+    partial = dict(actions.decide(_rec(slots={"product": "PVC Pipe"})))                   # incomplete: no lead, a summary
+    assert list(partial) == ["call_summary"] and partial["call_summary"]["lead_complete"] is False
+    assert partial["call_summary"]["lead_so_far"] == {"product": "PVC Pipe"}
     assert actions.decide(_rec(source="simulator")) == [] and actions.decide(_rec(mode="trainer")) == []
     seller = _rec(mode="seller_pitch", slots={"next_step": "Monday 11 am", "recommended_package": "Basic"},
                   events=[{"kind": "meeting_booked"}])
-    assert actions.decide(seller) == [("book_meeting", {"who": "Suresh ji", "when": "Monday 11 am", "package": "Basic"})]
+    assert actions.decide(seller)[-1] == ("book_meeting", {"who": "Suresh ji", "when": "Monday 11 am", "package": "Basic"})
 
 
 def test_signing_and_ssrf_guard():
@@ -68,8 +70,9 @@ def test_delivery_retries_then_records_and_never_runs_twice(platform_env, monkey
             again = await actions.run_for_call(_rec(events=[{"kind": "handoff"}]), client=cl)   # bus redelivery
         return out, again
     out, again = asyncio.run(run())
-    assert [(r["tool"], r["status"]) for r in out] == [("create_lead", "delivered"), ("handoff", "delivered")]
-    assert out[0]["attempts"] == 2 and again == [] and len(seen) == 3                     # retried once; no re-send
+    assert [(r["tool"], r["status"]) for r in out] == [("create_lead", "delivered"), ("handoff", "delivered"),
+                                                        ("call_summary", "delivered")]
+    assert out[0]["attempts"] == 2 and again == [] and len(seen) == 4                     # retried once; no re-send
     req = seen[1]
     assert req.headers["x-asha-event"] == "lead.created"
     assert actions.verify("whsec_test", req.headers["x-asha-timestamp"], req.content, req.headers["x-asha-signature"])
@@ -89,7 +92,7 @@ def test_without_a_webhook_actions_are_recorded_and_shown(platform_env):
             await actions.consumer({"type": "call.ended", "call_id": rec["call_id"], "record_key": f"calls/{rec['call_id']}.json"})
         asyncio.run(seed())
         got = c.get(f"/api/calls/{rec['call_id']}/actions").json()
-        assert [(a["tool"], a["status"]) for a in got] == [("create_lead", "recorded")]
+        assert [(a["tool"], a["status"]) for a in got] == [("create_lead", "recorded"), ("call_summary", "recorded")]
 
 
 def test_integration_settings_api(platform_env, monkeypatch):

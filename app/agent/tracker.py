@@ -134,6 +134,8 @@ def _quantity_from(text: str, product: str | None, prev: dict | None) -> dict | 
     else:
         return None
     units = units_for(product)
+    if q.get("unit") and units and norm_unit(q["unit"]) not in units:
+        q["unit"] = None                         # "12 पीस" of TMT bars: this product is not sold that way, ask the unit
     if not q.get("unit"):
         if len(units) == 1:
             q["unit"] = units[0]                     # sewing machines come in pieces: never ask
@@ -245,8 +247,11 @@ def _spec_cues(item: dict) -> list[str]:
         head = re.split(r"[ (/]", s)[0].lower()
         if len(head) >= 3:
             cues.append(head)
+    # the agent often asks in Devanagari ("डायमीटर कितना चाहिए?"): an answer to it is a spec, not the order quantity
     return cues + ["specification", "स्पेसिफिकेशन", "टाइप", "type", "ब्रांड", "brand", "साइज़", "साइज", "size", "ग्रेड",
-                   "grade", "मॉडल", "model", "कौन सा", "कौनसा", "kaun sa"]
+                   "grade", "मॉडल", "model", "कौन सा", "कौनसा", "kaun sa", "डायमीटर", "डाइमीटर", "व्यास", "मोटाई", "थिकनेस",
+                   "वॉट", "वाट", "कैपेसिटी", "क्षमता", "लंबाई", "लम्बाई", "कलर", "रंग", "मिलीमीटर", "इंच", "जीएसएम", "प्लाई",
+                   "वोल्टेज", "एचपी", "kva", "केवीए", "वैरायटी", "variety", "पैकिंग", "packing"]
 
 
 def merge_extractor(state: dict, slots: dict) -> dict:

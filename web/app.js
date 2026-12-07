@@ -941,7 +941,8 @@ function renderAudit(log) {
 }
 
 const EVENT_HELP = { "lead.created": "a buyer lead was captured (product, quantity, city)", "whatsapp.requested": "the agent offered a WhatsApp follow-up",
-  "handoff.requested": "the caller wanted a person", "meeting.booked": "the seller agent booked a meeting" };
+  "handoff.requested": "the caller wanted a person", "meeting.booked": "the seller agent booked a meeting",
+  "call.ended": "every agent call ends: outcome + the lead so far (complete or not)" };
 async function loadIntegrations() {
   const i = await fetch("/api/integrations").then(r => r.ok ? r.json() : null).catch(() => null);
   if (!i) return;
@@ -973,7 +974,8 @@ async function loadIntegrations() {
     $("integTestOut").innerHTML = `<div class="secret-box"><b>Test event: ${esc(d.status || (d.errors || [""])[0])}</b><small>${esc(d.response || "")} · ${d.attempts ?? 0} attempt(s)</small></div>`;
   };
 }
-const ACTION_LABEL = { create_lead: "Lead sent to CRM", send_whatsapp: "WhatsApp follow-up", handoff: "Handoff to a person", book_meeting: "Meeting booked" };
+const ACTION_LABEL = { create_lead: "Lead sent to CRM", send_whatsapp: "WhatsApp follow-up", handoff: "Handoff to a person", book_meeting: "Meeting booked",
+  call_summary: "Call summary" };
 async function actionsCard(id) {
   const el = $("actionsCard"); if (!el) return;
   const rows = await fetch(`/api/calls/${id}/actions`).then(r => r.ok ? r.json() : []).catch(() => []);
