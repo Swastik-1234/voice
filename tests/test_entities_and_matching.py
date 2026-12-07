@@ -39,3 +39,14 @@ def test_phone_numbers_spoken_digit_by_digit_are_redacted():
                           {"role": "user", "text": "6 double 4 2 1."}], "events": []}
     redact_record(rec)
     assert "7" not in rec["transcript"][0]["text"] and "double" not in rec["transcript"][2]["text"]
+
+
+def test_repeated_or_corrected_numbers_are_separate_mentions():
+    # live phone call 20261203-172225: the caller said "35, 35. तीस." and the parser summed it to 100, so the
+    # grounding guard refused the agent's correct "35 पीस" and asked for the quantity again after a clear "yes"
+    from app.agent.entities import extract_quantities
+    vals = lambda t: [q["value"] for q in extract_quantities(t)]
+    assert vals("35, 35. तीस.") == [35, 35, 30]
+    assert vals("35 35") == [35, 35] and vals("बीस पच्चीस पीस") == [20, 25]
+    assert vals("twenty five pieces") == [25] and vals("दो सौ पचास किलो") == [250] and vals("एक हज़ार पांच सौ") == [1500]
+    assert vals("2,500 meter") == [2500] and vals("2.5 ton") == [2.5] and vals("साढ़े तीन सौ मीटर") == [350]

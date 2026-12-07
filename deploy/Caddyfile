@@ -1,0 +1,8 @@
+# HTTPS for the console and wss:// for the phone line, with an automatic Let's Encrypt certificate.
+# DOMAIN is a real domain, or <ip-with-dashes>.sslip.io (free, needs no DNS setup).
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy app:7860 {
+		flush_interval -1
+	}
+}

@@ -12,6 +12,7 @@ __pycache__/
 
 # call recordings, transcripts and anything a real person said: never in git
 data/calls/
+data/gold/
 data/recordings/
 data/asr/real/*.wav
 baseline/calls/
@@ -34,3 +35,15 @@ data/turn/
 data/external/
 data/persona_gen/
 docs/UPGRADE_PLAN.md
+
+# platform database (call transcripts) and backups: never committed, like the recordings
+data/platform.db*
+data/calls_json_backup_*/
+
+# phone provider keys (Vonage application private key)
+*.key
+
+# release gate reports + accepted baseline (machine-local)
+data/gate/
+# signing key for sessions (generated when SECRET_KEY is not set)
+data/.secret_key

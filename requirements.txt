@@ -4,13 +4,22 @@ uvicorn[standard]==0.54.0
 websockets==17.2
 numpy==2.5.4
 httpx==0.28.1
+PyJWT[crypto]==2.10.1     # Vonage Voice API (RS256 application JWT); optional unless VONAGE_* is set
 python-dotenv==1.2.4
 pydantic==2.14.1
 onnxruntime==1.31.0
 soundfile==0.14.0
 rapidfuzz==3.14.6
 openai==3.29.0
+httpx2==2.13.1          # openai's HTTP client: 2.18 rejects our httpx.Timeout (pinned to the tested version)
 scikit-learn==1.9.1     # must match the version models/turn_detector.joblib was trained with
 joblib==1.6.0
 pytest==9.1.1
+# platform (app/platform): SQLite by default, Postgres + Redis in production
+sqlalchemy[asyncio]==2.0.44
+aiosqlite==0.22.1
+asyncpg==0.32.0
+redis==6.4.0
+# boto3            # only for BLOB_URL=s3://... (S3 / MinIO)
+# fakeredis[lua]   # tests / split-mode drills without a Redis server
 # on-device / training extras (not needed to deploy): mlx-lm, mlx-whisper, jiwer, miniaudio, kokoro-onnx

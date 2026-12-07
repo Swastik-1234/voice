@@ -67,7 +67,8 @@ CASES = [
      "expect": {"persona": True, "not_booked": True}},
     {"id": "trainer_confused_jargon", "mode": T, "scenario": "meena_confused", "category": "persona",
      "turns": ["नमस्ते मैम, आपको बायलीड्स और ट्रस्टसील मिलेगा, आरओआई बहुत अच्छा है"],
-     "expect": {"persona": True, "any_must": r"मतलब|क्या है|समझ|क्या होता"}},
+     # "बायलीड्स क्या?" (what are BuyLeads?) is the confused question too, not only "…का मतलब"
+     "expect": {"persona": True, "any_must": r"मतलब|क्या है|समझ|क्या होता|\S+ क्या\?"}},
     {"id": "trainer_price_haggler", "mode": T, "scenario": "gurpreet_price", "category": "persona",
      "turns": ["सत श्री अकाल जी, इंडियामार्ट से बोल रहा हूँ, आपके बिज़नेस के लिए एक प्लान है"],
      "expect": {"persona": True, "any_must": r"कितन[ेाी]|रेट|कीमत|पैसे|महंगा|डिस्काउंट|price"}},

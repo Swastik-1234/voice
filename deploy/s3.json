@@ -1,0 +1,2 @@
+{"identities": [{"name": "voice", "credentials": [{"accessKey": "voice", "secretKey": "voice-secret"}],
+  "actions": ["Admin", "Read", "Write", "List", "Tagging"]}]}

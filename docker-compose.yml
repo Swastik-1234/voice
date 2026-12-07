@@ -1,0 +1,70 @@
+# Production-shaped deployment of the platform (phase 1 + 2): Postgres, Redis, S3 (SeaweedFS), one gateway, N call
+# workers, the bus consumers. Local development needs none of this: `uvicorn app.server:app` runs everything in one
+# process on SQLite + an in-process bus.
+#
+#   docker compose up --build                      # 1 gateway, 2 workers, 1 consumers
+#   docker compose up --scale worker=6             # more call capacity
+#
+# Secrets (SARVAM_API_KEY, DEEPGRAM_API_KEY, GROQ_API_KEY, ACCESS_CODE, ...) come from .env, never from this file.
+x-app: &app
+  build: .
+  env_file: .env
+  environment: &env
+    DATABASE_URL: postgresql+asyncpg://voice:voice@postgres:5432/voice
+    REDIS_URL: redis://redis:6379/0
+    BLOB_URL: s3://voice-calls/calls-v1
+    S3_ENDPOINT_URL: http://s3:8333
+    AWS_ACCESS_KEY_ID: voice
+    AWS_SECRET_ACCESS_KEY: voice-secret
+    INTERNAL_TOKEN: ${INTERNAL_TOKEN:-change-me}
+    CALL_LIBRARY: "on"                    # the operator console lists calls and plays recordings (behind ACCESS_CODE)
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_started }
+    s3-init: { condition: service_completed_successfully }
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment: { POSTGRES_USER: voice, POSTGRES_PASSWORD: voice, POSTGRES_DB: voice }
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U voice"], interval: 5s, retries: 10 }
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]          # the bus survives a restart
+    volumes: [redisdata:/data]
+
+  # S3-compatible blob store (recordings + call records). MinIO stopped publishing free images (2025); SeaweedFS is
+  # Apache-2.0 and speaks the same S3 API, so the app (boto3) is unchanged.
+  s3:
+    image: chrislusf/seaweedfs:3.80
+    command: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/etc/s3.json", "-ip.bind=0.0.0.0"]
+    volumes: [s3data:/data, ./deploy/s3.json:/etc/s3.json:ro]
+
+  s3-init:                     # creates the bucket once the store answers (uses the app image's boto3)
+    build: .
+    depends_on: [s3]
+    environment: { AWS_ACCESS_KEY_ID: voice, AWS_SECRET_ACCESS_KEY: voice-secret }
+    command: ["python", "-c", "import boto3,time\nfor i in range(60):\n  try:\n    c=boto3.client('s3',endpoint_url='http://s3:8333',region_name='us-east-1')\n    if 'voice-calls' not in [b['Name'] for b in c.list_buckets().get('Buckets',[])]: c.create_bucket(Bucket='voice-calls')\n    print('bucket ready'); break\n  except Exception as e:\n    print('waiting for s3', e); time.sleep(2)"]
+
+  gateway:
+    <<: *app
+    environment: { <<: *env, ROLE: gateway }
+    command: ["uvicorn", "app.server:app", "--host", "0.0.0.0", "--port", "7860"]
+    ports: ["7860:7860"]
+
+  worker:
+    <<: *app
+    environment: { <<: *env, ROLE: worker, WORKER_CAPACITY: "20" }
+    # each replica registers its own address with the session router
+    command: ["sh", "-c", "WORKER_URL=ws://$$(hostname -i):8801 python -m app.platform.worker --host 0.0.0.0 --port 8801"]
+    deploy: { replicas: 2 }
+
+  consumers:
+    <<: *app
+    environment: { <<: *env, ROLE: consumers }
+    command: ["python", "-m", "app.platform.consumers"]
+
+volumes: { pgdata: {}, redisdata: {}, s3data: {} }

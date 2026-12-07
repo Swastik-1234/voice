@@ -65,3 +65,10 @@ def test_stalled_request_is_raced_and_backup_wins(monkeypatch):
 def test_original_can_still_win_after_hedging(monkeypatch):
     audio, s = run([0.15, 1.0], monkeypatch)                 # slow but not stalled: original arrives first
     assert s.hedged and audio == b"\x00" * 4 and FakeBulbul.made[1].cancelled
+
+
+def test_only_speakable_text_reaches_bulbul():
+    # a live phone call failed a whole reply: the model sent "..." and Bulbul answered 400
+    from app.providers.tts_sarvam import speakable
+    assert not speakable("...") and not speakable(" — ") and not speakable("😊") and not speakable("")
+    assert speakable("जी") and speakable("ok") and speakable("30") and speakable("हाँ, बताइए।")

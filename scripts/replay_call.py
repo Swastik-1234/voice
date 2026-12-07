@@ -14,7 +14,6 @@ import json
 import sys
 import time
 
-import numpy as np
 import soundfile as sf
 
 sys.path.insert(0, ".")

@@ -5,6 +5,7 @@ analytics (talk ratio, pace, interruptions), and later becomes training data for
 """
 from __future__ import annotations
 
+import io
 import wave
 from pathlib import Path
 
@@ -30,16 +31,21 @@ class Recorder:
         y = np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x).astype(np.int16)
         self.agent_chunks.append((start_s, y))
 
-    def save(self, path: Path) -> Path:
+    def to_wav_bytes(self) -> bytes:
         end = max([1] + [int(s * SR) + len(a) for s, a in self.user_chunks + self.agent_chunks])
         left, right = np.zeros(end, np.int16), np.zeros(end, np.int16)
         for track, chunks in ((left, self.user_chunks), (right, self.agent_chunks)):
             for s, a in chunks:
                 i = int(s * SR)
                 track[i:i + len(a)] = a[: max(0, end - i)]
-        with wave.open(str(path), "wb") as w:
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
             w.setnchannels(2)
             w.setsampwidth(2)
             w.setframerate(SR)
             w.writeframes(np.stack([left, right], axis=1).tobytes())
+        return buf.getvalue()
+
+    def save(self, path: Path) -> Path:
+        path.write_bytes(self.to_wav_bytes())
         return path

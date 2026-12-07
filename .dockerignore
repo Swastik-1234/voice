@@ -1,16 +1,24 @@
+# Only what the cloud voice path runs: code, web, the VAD + turn detector, small reference data.
 .env
 .env.*
 .venv
 .git
-data/calls
-data/recordings
-data/persona_gen
-data/turn
-data/external
-baseline/calls
-models/adapters
-models/asha-*
-models/whisper-*
+.claude
+**/__pycache__
 **/*.wav
 **/*.log
-**/__pycache__
+# models: everything except the two the server loads (silero VAD, turn detector v4)
+models/*
+!models/silero_vad.onnx
+!models/turn_detector_v4.joblib
+# data: call records, recordings, training sets and the local database stay on this machine
+data/*
+!data/gym
+!data/asr
+data/asr/*
+!data/asr/real
+data/asr/real/*
+!data/asr/real/results.json
+baseline
+training
+gym/runs

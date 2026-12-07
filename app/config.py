@@ -23,7 +23,9 @@ class TurnTaking:
     """Every turn-taking threshold in one place (they were literals spread across session.py). Values are the
     measured ones; see docs/SYSTEM_DESIGN.md §4-6 for where each came from."""
     vad_speech_start_ms: int = 96          # VAD speech run before a segment starts
-    vad_speech_end_ms: int = 200           # VAD silence that ends a segment (and triggers Finalize)
+    vad_speech_end_ms: int = 200           # VAD silence that ends a segment
+    finalize_after_ms: int = 128           # VAD silence that asks the STT for its final NOW (it flushes everything heard;
+                                           # the turn decision still waits for its own budget): finals arrive ~70 ms sooner
     min_word_conf: float = 0.4             # below: usually noise hallucinations ("Carro, carro" from a fan)
     near_field_ratio: float = 0.33         # word quieter than this x caller level while agent speaks = background
     soft_pause_min_speech_ms: int = 300    # stage-1 barge-in: caller voice this long over the agent -> pause
@@ -31,11 +33,14 @@ class TurnTaking:
     soft_pause_resume_after_s: float = 1.3 # no confirming words within this -> resume (false alarm)
     soft_pause_quiet_s: float = 0.6        # ... and the caller has been quiet this long
     soft_pause_max_false: int = 2          # false pauses per reply before soft-pause switches off (echo)
+    soft_pause_echo_ratio: float = 1.6     # ... and this much louder than the loud parts (p90) of the agent's own echo
+    soft_pause_abs_rms: float = 1200.0     # before the caller's level is known: a voice this loud may pause the agent
     barge_recent_burst_s: float = 1.5      # STT words from a burst that ended this recently still count
     barge_min_burst_s: float = 0.3         # shortest burst that can barge in
     loud_word_min_s: float = 0.4           # one word barges in if the burst is this long ...
     loud_word_level_ratio: float = 0.6     # ... and this loud
     continuation_gap_s: float = 0.8        # words this soon after a commit continue the same sentence
+    continuation_max_played_s: float = 1.5 # ... and reopen the turn if the agent has spoken less than this of its reply
     rescue_min_burst_s: float = 0.2        # missed-answer rescue: shortest real speech burst
     rescue_finalize_after_s: float = 0.5   # silence before forcing Finalize
     rescue_batch_after_s: float = 0.7      # then wait this long before batch re-recognition
@@ -50,6 +55,8 @@ class TurnTaking:
 @dataclass
 class Settings:
     # --- providers ---
+    # PROVIDERS=fake: every AI call scripted (STT, LLM, TTS, judge, audit) for infrastructure drills; never in production
+    fake_providers: bool = os.getenv("PROVIDERS", "") == "fake"
     stt_provider: str = os.getenv("STT_PROVIDER", "whisper_local" if OFFLINE else "deepgram")      # deepgram | whisper_local
     # each ROLE is a fallback chain of provider:model (see app/providers/llm_openai.py)
     tts_provider: str = os.getenv("TTS_PROVIDER", "local" if OFFLINE else "sarvam")   # sarvam | cartesia | local      # cartesia | local
@@ -107,18 +114,20 @@ class Settings:
 
     # --- turn-taking (milliseconds) ---
     vad_threshold: float = 0.5
-    endpoint_silence_ms: int = 400        # silence after a complete-sounding phrase
+    # Lower than they used to be (400 / 800 / 500): an early commit now costs nothing audible, because a caller who
+    # goes on within continuation_gap_s reopens the same turn (tests/test_realtime.py), so the budgets buy speed.
+    endpoint_silence_ms: int = 250        # silence after a complete-sounding phrase
     endpoint_silence_incomplete_ms: int = 1100  # silence after "aur...", "toh...", "500..." etc.
     endpoint_silence_confident_ms: int = 200     # the trained turn detector is sure the caller has finished
-    endpoint_silence_pitch_ms: int = 500         # practice calls: the human pitches in sentences with short pauses
-    endpoint_silence_uncertain_ms: int = 800     # the detector is unsure: real mid-sentence pauses are p99 0.77 s
+    endpoint_silence_pitch_ms: int = 350         # practice calls: the human pitches in sentences with short pauses
+    endpoint_silence_uncertain_ms: int = 550     # the detector is unsure (real mid-sentence pauses: p50 0.54 s, p99 0.77 s)
     endpoint_silence_question_ms: int = 300      # ... but a finished question ("...कैसा चल रहा है?") hands over the turn
     turn_model: bool = os.getenv("TURN_MODEL", "1") == "1"
     tt: TurnTaking = field(default_factory=TurnTaking)
     silence_timeout_s: float = float(os.getenv("SILENCE_TIMEOUT_S", "9"))    # caller silent -> check in, then close
     max_call_s: float = float(os.getenv("MAX_CALL_S", "600"))               # 10 min hard stop (Vapi default)
     llm_hedge_s: float = float(os.getenv("LLM_HEDGE_S", "0.9"))   # talker silent this long -> race the next model (0 = off)
-    speculate: bool = os.getenv("SPECULATE", "0") == "1"   # speculative reply drafts (measured: no gain, see session)
+    speculate: bool = os.getenv("SPECULATE", "1") == "1"   # draft the reply on the interim while the STT final is in flight
 
     calls_dir: Path = field(default_factory=lambda: ROOT / "data" / "calls")
     # --- public deployment ---
@@ -131,6 +140,52 @@ class Settings:
     # Exotel Voicebot applet -> wss://<user>:<pass>@host/exotel/ws?mode=trainer&scenario=sunil_angry (Exotel sends
     # the credentials as Basic auth). Unset = phone endpoint off.
     exotel_auth: str = os.getenv("EXOTEL_AUTH", "")
+    # Exotel dynamic Voicebot URL (/exotel/voicebot): Exotel asks it for each call's stream address; the call is
+    # checked against Exotel's API (API key/token from the dashboard's API Credentials page) before a one-call
+    # token is issued, so the applet's URL carries no secret.
+    exotel_sid: str = os.getenv("EXOTEL_SID", "")
+    exotel_api_key: str = os.getenv("EXOTEL_API_KEY", "")
+    exotel_api_token: str = os.getenv("EXOTEL_API_TOKEN", "")
+    exotel_subdomain: str = os.getenv("EXOTEL_SUBDOMAIN", "api.exotel.com")   # api.in.exotel.com for the Mumbai cluster
+    # "Call my phone" through Exotel: the flow (App Bazaar app id) whose Voicebot connects to us, and the ExoPhone
+    # the call comes from (on a trial account, the shared trial number; calls go only to your verified number)
+    exotel_flow_id: str = os.getenv("EXOTEL_FLOW_ID", "")
+    exotel_caller_id: str = os.getenv("EXOTEL_CALLER_ID", "")
+    # Twilio (app/telephony/twilio.py): "Call my phone" from the console and inbound calls to the Twilio number.
+    # All three set = phone calls on. PUBLIC_URL is how Twilio reaches this server (https://...); unset = the host
+    # the console was opened on, when that is not localhost (a tunnel link works).
+    twilio_account_sid: str = os.getenv("TWILIO_ACCOUNT_SID", "")
+    twilio_auth_token: str = os.getenv("TWILIO_AUTH_TOKEN", "")
+    twilio_from: str = os.getenv("TWILIO_FROM", "")          # the Twilio number calls come from (E.164)
+    public_url: str = os.getenv("PUBLIC_URL", "").rstrip("/")
+    # SignalWire: Twilio's call protocol (same stream WebSocket, same REST shape) on their own API host. Space is
+    # "<name>.signalwire.com"; project ID and API token from the dashboard's API page. Used instead of Twilio when set.
+    signalwire_space: str = os.getenv("SIGNALWIRE_SPACE", "").removeprefix("https://").rstrip("/")
+    signalwire_project_id: str = os.getenv("SIGNALWIRE_PROJECT_ID", "")
+    signalwire_token: str = os.getenv("SIGNALWIRE_TOKEN", "")
+    signalwire_from: str = os.getenv("SIGNALWIRE_FROM", "")
+    # Vonage (app/telephony/vonage.py): a Voice application (dashboard > Applications) with its private key, and a
+    # Vonage number to call from. Preferred over Twilio when both are set (PHONE_PROVIDER=twilio|vonage to choose).
+    vonage_application_id: str = os.getenv("VONAGE_APPLICATION_ID", "")
+    vonage_private_key: str = os.getenv("VONAGE_PRIVATE_KEY", "")     # path to private.key, or the PEM itself
+    vonage_from: str = os.getenv("VONAGE_FROM", "")
+    vonage_inbound: bool = os.getenv("VONAGE_INBOUND", "off") == "on"  # serve /vonage/answer for calls to the number
+    phone_provider: str = os.getenv("PHONE_PROVIDER", "")
+
+    # --- platform (app/platform): every backing service has a zero-setup default and a production one ---
+    # Postgres in production ("postgresql+asyncpg://user:pass@host/db"); SQLite file by default
+    database_url: str = os.getenv("DATABASE_URL", f"sqlite+aiosqlite:///{ROOT / 'data' / 'platform.db'}")
+    # Redis = event bus (streams), live call state and the worker registry; unset = in-process equivalents
+    redis_url: str = os.getenv("REDIS_URL", "")
+    # recordings and full call records: "s3://bucket/prefix" (S3/MinIO, S3_ENDPOINT_URL for MinIO) or a local dir.
+    # The default keeps today's layout (data/calls/<id>.json|.wav) so the gym and scripts read the same files.
+    blob_url: str = os.getenv("BLOB_URL", str(ROOT / "data"))
+    # process role: "all" = gateway + one call worker + bus consumers in one process (local default);
+    # "gateway" | "worker" | "consumers" when split (needs REDIS_URL so they can find each other)
+    role: str = os.getenv("ROLE", "all")
+    worker_capacity: int = int(os.getenv("WORKER_CAPACITY", "20"))       # concurrent calls one call worker takes
+    worker_url: str = os.getenv("WORKER_URL", "")                         # how the gateway reaches this worker (ws://host:port)
+    internal_token: str = os.getenv("INTERNAL_TOKEN", "")                 # gateway -> worker shared secret when split
 
 
 settings = Settings()

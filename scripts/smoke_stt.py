@@ -1,4 +1,4 @@
-import asyncio, sys, wave, numpy as np, time
+import asyncio, sys, wave, numpy as np
 sys.path.insert(0, ".")
 from app.providers.stt_deepgram import DeepgramSTT
 async def main(path):

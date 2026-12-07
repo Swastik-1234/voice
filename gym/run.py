@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
+
+os.environ.setdefault("HEALTH_ALERTS", "0")      # simulated calls must not raise operational alerts
+import sys
 import json
 import random
 import re
 import time
-from pathlib import Path
 
 from app.agent import state as call_state
 from app.agent.entities import same_quantity
@@ -76,6 +79,7 @@ async def run_one(s: Scenario, R: Roles, noise: float, seed: int) -> dict:
             break
         last_agent = next((x["content"] for x in reversed(history) if x["role"] == "assistant"), "")
         hints = call_state.hints_for_turn(pb, heard, conf, low_streak, last_agent)
+        call_state.commit_turn(pb, heard, last_agent)
         student = R.talker.members[0].provider in ("mlx", "ollama", "vllm")   # local students: trained format
         msgs = call_state.build_messages(history, hints, student=student)
         raw, model = await agent_reply(R.talker, msgs)
@@ -92,6 +96,30 @@ async def run_one(s: Scenario, R: Roles, noise: float, seed: int) -> dict:
             break
     return {"scenario": s.to_dict(), "slots": pb.slots, "tags": tags_seen, "asr_errors": asr_errors,
             "turns": turns, "dialogue": dialogue, "seconds": round(time.time() - t0, 1)}
+
+
+def bookkeeping_errors(res: dict) -> dict:
+    """Independent of whichever agent ran: replay the dialogue through the lead tracker as an observer and count agent
+    questions about fields that were already settled (re-asks), second read-backs of a quantity, and unit questions
+    for single-unit products."""
+    from app.agent import tracker as T
+    ctx = {"city": res["scenario"]["city"], "searched": res["scenario"]["product"]}
+    st, last, reask, rb2, unit_q = T.new_state(ctx), "", 0, 0, 0
+    single = len(T.units_for(res["scenario"]["product"])) == 1
+    for who, text in res["dialogue"]:
+        if who == "caller":
+            st = T.observe(st, text, last, ctx)
+            continue
+        tp, done = T.topics(text), set(T.settled(st))
+        if (("quantity" in tp and "quantity" in done) or ("city" in tp and "city" in done)
+                or ("timeline" in tp and "timeline" in done)):
+            reask += 1
+        if "readback" in tp and st["quantity"]["readbacks"] >= 1:
+            rb2 += 1
+        if "unit" in tp and single:
+            unit_q += 1
+        last = text
+    return {"reasks": reask, "second_readbacks": rb2, "unit_questions_single_unit": unit_q}
 
 
 def evaluate(res: dict, primary: str = "") -> dict:
@@ -115,6 +143,7 @@ def evaluate(res: dict, primary: str = "") -> dict:
         "agent_turns": len(agent_turns), "avg_words_per_turn": round(sum(words) / len(words), 1),
         "multi_question_turns": sum(1 for o in agent_turns if o.count("?") > 1),
         "fallback_turns": sum(1 for t in res["turns"] if primary and t["model"] != primary),
+        **bookkeeping_errors(res),
     }
 
 
@@ -142,6 +171,10 @@ def summarize(results: list[dict]) -> dict:
         "multi_question_turn_share": round(sum(e["multi_question_turns"] for e in ev) / max(1, sum(e["agent_turns"] for e in ev)), 3),
         "fallback_turn_share": round(sum(e["fallback_turns"] for e in ev) / max(1, sum(e["agent_turns"] for e in ev)), 3),
         "judge_mean": round(sum(judged) / len(judged), 1) if judged else None,
+        "reasks_per_call": round(sum(e["reasks"] for e in ev) / n, 2) if n else None,
+        "second_readbacks_per_call": round(sum(e["second_readbacks"] for e in ev) / n, 2) if n else None,
+        "unit_questions_single_unit": sum(e["unit_questions_single_unit"] for e in ev),
+        "range_or_quantity_ok_share": rate("quantity_ok"),
         "qualification_rate_by_trait": {t: round(sum(v) / len(v), 2) for t, v in sorted(by_trait.items())},
     }
 
@@ -200,3 +233,6 @@ if __name__ == "__main__":
     ap.add_argument("--state", default=None, help="override state-tracker chain")
     a = ap.parse_args()
     asyncio.run(main(a.n, a.noise, a.judge, a.concurrency, a.seed, a.tag, a.talker, a.caller, a.state))
+    # the run is saved; leftover HTTP client threads kept the process alive for 10+ min after finishing (2026-12-05)
+    sys.stdout.flush()
+    os._exit(0)

@@ -18,7 +18,7 @@ _NUM_WORDS = {
     # Devanagari
     "एक": 1, "दो": 2, "तीन": 3, "चार": 4, "पाँच": 5, "पांच": 5, "छह": 6, "छः": 6, "सात": 7, "आठ": 8,
     "नौ": 9, "दस": 10, "ग्यारह": 11, "बारह": 12, "पंद्रह": 15, "बीस": 20, "पच्चीस": 25, "तीस": 30,
-    "चालीस": 40, "पचास": 50, "साठ": 60, "सत्तर": 70, "अस्सी": 80, "नब्बे": 90,
+    "चालीस": 40, "पचास": 50, "पंचास": 50, "साठ": 60, "सत्तर": 70, "अस्सी": 80, "नब्बे": 90,
     # English
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
     "nine": 9, "ten": 10, "twelve": 12, "fifteen": 15, "twenty": 20, "twenty-five": 25, "thirty": 30,
@@ -47,7 +47,8 @@ UNITS = {
     "tonne": ["ton", "tons", "tonne", "tonnes", "mt", "टन"],
     "quintal": ["quintal", "quintals", "क्विंटल"],
     "gram": ["gram", "grams", "gm", "g", "ग्राम"],
-    "piece": ["piece", "pieces", "pcs", "pc", "nos", "units", "unit", "पीस", "नग"],
+    "piece": ["piece", "pieces", "pcs", "pc", "nos", "units", "unit", "पीस", "नग",
+              "machine", "machines", "मशीन", "मशीनें", "मशीनों"],      # "पाँच मशीन": machines are counted in pieces
     "dozen": ["dozen", "दर्जन"],
     "meter": ["meter", "meters", "metre", "metres", "mtr", "m", "मीटर"],
     "feet": ["feet", "foot", "ft", "फीट"],
@@ -66,6 +67,18 @@ _BASE = {"kg": ("kg", 1), "tonne": ("kg", 1000), "quintal": ("kg", 100), "gram":
 _TOKEN = re.compile(r"\d+(?:[.,]\d+)*|[\wऀ-ॿ\-]+", re.UNICODE)
 
 
+def _adds(current: float, x: float) -> bool:
+    """Can x follow `current` inside ONE spoken number? Only into its empty lower places: "twenty five", "दो सौ
+    पचास", "1000 500" (after a multiplier current is 0). "35 35" or "35 तीस" is two numbers (a live call read
+    "35, 35. तीस." as 100 and the grounding guard then refused the caller's real quantity)."""
+    if current == 0:
+        return True
+    if x >= current or current != int(current) or x != int(x):
+        return False
+    place = 10 ** len(str(int(x)))
+    return int(current) % place == 0
+
+
 def _words_to_number(tokens: list[str]) -> tuple[float | None, int]:
     """Parse a number starting at tokens[0]. Returns (value, tokens_consumed)."""
     total, current, i, seen = 0.0, 0.0, 0, False
@@ -73,9 +86,14 @@ def _words_to_number(tokens: list[str]) -> tuple[float | None, int]:
     while i < len(tokens):
         t = tokens[i].lower()
         if re.fullmatch(r"\d+(?:,\d{2,3})*(?:\.\d+)?", t):
-            current += float(t.replace(",", ""))
+            x = float(t.replace(",", ""))
+            if seen and not _adds(current, x):            # "35 35", "35 तीस": a repeat or a correction, not one number
+                break
+            current += x
             seen = True
         elif t in _NUM_WORDS:
+            if seen and not _adds(current, _NUM_WORDS[t]):
+                break
             current += _NUM_WORDS[t]
             seen = True
         elif t in _FRACTIONS:
@@ -116,7 +134,11 @@ _UNIT_LOOKUP = {_nfc(k): v for k, v in _UNIT_LOOKUP.items()}
 
 def extract_quantities(text: str) -> list[dict]:
     """All "<number> <unit>" mentions, e.g. 'dhai hazaar kilo' -> {'value': 2500, 'unit': 'kg'}."""
-    toks = _TOKEN.findall(_nfc(text).translate(_DEVANAGARI_DIGITS))
+    # a comma / full stop / danda followed by a space ends a number ("35, 35. तीस." is three mentions); "2,500" and
+    # "2.5" have no space after the mark and stay whole
+    toks = []
+    for chunk in re.split(r"[,.;!?।|](?=\s|$)", _nfc(text).translate(_DEVANAGARI_DIGITS)):
+        toks += _TOKEN.findall(chunk) + ["\x00"]           # \x00: a boundary no number crosses
     out, i = [], 0
     while i < len(toks):
         val, n = _words_to_number(toks[i:])
@@ -131,6 +153,32 @@ def extract_quantities(text: str) -> list[dict]:
         out.append({"value": val, "unit": unit, "raw": " ".join(toks[i:i + n + (1 if unit else 0)])})
         i += n + (1 if unit else 0)
     return out
+
+
+_RANGE_SEP = {"से", "se", "to", "या", "ya", "or", "तक", "tak", "से लेकर", "लेकर", "-", "–", "around", "लगभग"}
+
+
+def extract_range(text: str) -> dict | None:
+    """'100 से 200 किलो' / '100-200 kg' / 'पाँच छह पीस' -> {'value': 100, 'max': 200, 'unit': 'kg'}: two numbers joined
+    only by a range word (or nothing), the second larger. A buyer who gives a range has not given one number:
+    collapsing it to either end is a wrong lead."""
+    t = _nfc(re.sub(r"(\d)\s*[-–]\s*(\d)", r"\1 से \2", text)).translate(_DEVANAGARI_DIGITS)
+    qs = extract_quantities(t)
+    pos = 0
+    spans = []
+    for q in qs:
+        i = t.find(q["raw"].split()[0], pos)
+        if i < 0:
+            return None
+        spans.append((i, i + len(q["raw"])))
+        pos = i + 1
+    for k in range(len(qs) - 1):
+        a, b = qs[k], qs[k + 1]
+        gap = t[spans[k][1]:spans[k + 1][0]].strip(" ,").lower()
+        joined = not gap or gap in _RANGE_SEP or all(w in _RANGE_SEP for w in gap.split())
+        if joined and b["value"] > a["value"] and (not a["unit"] or not b["unit"] or a["unit"] == b["unit"]):
+            return {"value": a["value"], "max": b["value"], "unit": b["unit"] or a["unit"]}
+    return None
 
 
 def to_base(value: float, unit: str | None) -> tuple[float, str | None]:

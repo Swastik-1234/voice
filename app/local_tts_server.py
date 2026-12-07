@@ -59,7 +59,8 @@ async def tts(req: Request):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8082)
+    ap.add_argument("--host", default="127.0.0.1")          # 0.0.0.0 inside a container (deploy/compose.yml)
     a = ap.parse_args()
     pipeline()
     synth("नमस्ते", "hf_alpha")          # warm up
-    uvicorn.run(app, host="127.0.0.1", port=a.port, log_level="warning")
+    uvicorn.run(app, host=a.host, port=a.port, log_level="warning")

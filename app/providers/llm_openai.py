@@ -16,6 +16,7 @@ import time
 from typing import AsyncIterator, Awaitable, Callable
 
 import asyncio
+from contextlib import aclosing
 
 import httpx
 from openai import AsyncOpenAI
@@ -130,19 +131,30 @@ class OpenAICompatLLM(LLM):
             from app.agent.state import to_student_messages
             messages = to_student_messages(messages)
         await self._pace(urgent=True)          # streaming = a live voice turn
+        if "gpt-oss" in self.model:
+            # gpt-oss always reasons (hidden), and those tokens count against max_tokens: with 220 the whole budget
+            # went on thinking and the reply was EMPTY (gym, 2026-12-05: 61 of 189 turns). Room for the reasoning,
+            # the spoken reply is still capped by the session's own sentence/word limits.
+            max_tokens += 600
         resp = await asyncio.wait_for(self.client.chat.completions.create(
             model=self.model, messages=messages, stream=True, temperature=temperature, max_tokens=max_tokens,
             extra_body=extra_for(self.provider, self.model)), first_token_timeout)
         it = resp.__aiter__()
         first = True
-        while True:
-            try:   # a stream that goes silent mid-reply is treated as a failure, not waited on forever
-                chunk = await asyncio.wait_for(it.__anext__(), first_token_timeout if first else 10.0)
-            except StopAsyncIteration:
-                return
-            if chunk.choices and chunk.choices[0].delta.content:
-                first = False
-                yield chunk.choices[0].delta.content
+        try:
+            while True:
+                try:   # a stream that goes silent mid-reply is treated as a failure, not waited on forever
+                    chunk = await asyncio.wait_for(it.__anext__(), first_token_timeout if first else 10.0)
+                except StopAsyncIteration:
+                    return
+                if chunk.choices and chunk.choices[0].delta.content:
+                    first = False
+                    yield chunk.choices[0].delta.content
+        finally:
+            # barge-in, a reply cap, a guard or a lost race: close the HTTP stream NOW, so the provider stops
+            # generating (and billing) the rest of a reply nobody will hear. Without this the connection stayed
+            # open until garbage collection.
+            await resp.close()
 
     async def complete_json(self, messages, temperature: float = 0.0, max_tokens: int = 1500,
                             reasoning: str | None = "low", timeout: float = 120.0) -> dict:
@@ -207,6 +219,12 @@ class ChainLLM(LLM):
 
     @staticmethod
     def _trip(m: OpenAICompatLLM, err: str):
+        try:
+            from app.platform.health import classify, report
+            if classify(err) != "failing":                     # credit / key / rate problems: alert the operator
+                report(m.name, err)
+        except Exception:
+            pass
         if "402" in err or "no credits" in err.lower() or "insufficient_quota" in err:
             ChainLLM._cooldown_until[m.name] = time.time() + 3600      # out of credit: stop trying for an hour
             return
@@ -234,22 +252,24 @@ class ChainLLM(LLM):
         or truncation BEFORE anything was released, the next member is tried."""
         members = self._available()
         if self.hedge_s and len(members) > 1:
-            async for tok in self._hedged(members, messages, **kw):
-                yield tok
+            async with aclosing(self._hedged(members, messages, **kw)) as g:
+                async for tok in g:
+                    yield tok
             return
         for i, m in enumerate(members):
             last = i == len(members) - 1
             buf, released = "", False
             try:
-                async for tok in m.stream(messages, **kw):
-                    if released:
-                        yield tok
-                        continue
-                    buf += tok
-                    if len(buf) >= 15 or re.search(r"[.!?।]", buf):
-                        released = True
-                        self.last_used = m.name
-                        yield buf
+                async with aclosing(m.stream(messages, **kw)) as g:     # an early exit closes the member's stream
+                    async for tok in g:
+                        if released:
+                            yield tok
+                            continue
+                        buf += tok
+                        if len(buf) >= 15 or re.search(r"[.!?।]", buf):
+                            released = True
+                            self.last_used = m.name
+                            yield buf
                 if released:
                     return
                 if buf.strip() and (re.search(r"[.!?।\]]\s*$", buf.strip()) or last):
@@ -276,8 +296,9 @@ class ChainLLM(LLM):
 
         async def pump(i):
             try:
-                async for tok in members[i].stream(messages, **kw):
-                    await q.put((i, tok))
+                async with aclosing(members[i].stream(messages, **kw)) as g:   # the race's loser is closed, not leaked
+                    async for tok in g:
+                        await q.put((i, tok))
                 await q.put((i, None))
             except asyncio.CancelledError:
                 raise
@@ -320,8 +341,9 @@ class ChainLLM(LLM):
                         rest = members[2:]
                         if not rest:
                             raise RuntimeError("all LLMs failed")
-                        async for t in ChainLLM(rest).stream(messages, **kw):
-                            yield t
+                        async with aclosing(ChainLLM(rest).stream(messages, **kw)) as g:
+                            async for t in g:
+                                yield t
                         return
                     continue
                 if winner is None:

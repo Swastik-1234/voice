@@ -134,6 +134,14 @@ class SarvamTTSStream(TTSStream):
             log.warning("sarvam tts failed: %s", e)
         finally:
             self._ready.set()
+            try:
+                from app.platform import health
+                if self.error and not self.cancelled:
+                    health.report("sarvam (tts)", self.error)
+                elif self.finals:
+                    health.report_ok("sarvam (tts)")
+            except Exception:
+                pass
             self.queue.put_nowait(_DONE)
             if self.ws:
                 await self.ws.close()
@@ -158,7 +166,9 @@ class SarvamTTSStream(TTSStream):
             self.queue.put_nowait(pcm)
 
     async def push_text(self, text: str) -> None:
-        if text.strip() and not self.cancelled:
+        # a piece with no letters or digits ("...", "—", an emoji) has nothing to say, and Bulbul rejects it with a
+        # 400 that failed the whole reply on a live phone call ("must contain at least one character")
+        if speakable(text) and not self.cancelled:
             self._texts.append(text)
             await self._ready.wait()
             if self.ws and not self.error:
@@ -192,6 +202,10 @@ class SarvamTTSStream(TTSStream):
         return " ".join(words[: int(len(words) * min(1.0, seconds / self._t))])
 
 
+def speakable(text: str) -> bool:
+    return any(c.isalnum() for c in text)
+
+
 HEDGE_AFTER_S = 0.8     # live p50 first audio 362 ms, p99 1,065 ms; stalls of 5-6.6 s seen in 4 of 14 recent calls
 
 
@@ -223,6 +237,8 @@ class HedgedSarvamStream(TTSStream):
         return (self.winner or self.main).spoken_text_until(seconds)
 
     async def push_text(self, text: str) -> None:
+        if not speakable(text):
+            return
         self.texts.append(text)
         if self._watch is None:
             self._watch = asyncio.create_task(self._watchdog())

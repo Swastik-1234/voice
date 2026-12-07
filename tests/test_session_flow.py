@@ -43,6 +43,17 @@ def test_turn_reply_and_length_cap():
     asyncio.run(run())
 
 
+def test_agent_asks_one_question_and_never_answers_for_the_caller():
+    async def run():
+        mono = "ठीक है। कितने मीटर चाहिए?500 मीटर?Theek hai, 500 meter, sahi?Delivery city kaunsa hai?"
+        s, sent = make("buyer_qualification", "PVC Pipe", FakeLLM(mono))
+        s.state = "listening"
+        await say(s, "हां मुझे पीवीसी पाइप चाहिए")
+        out = spoken(sent)[-1]
+        assert out.strip().endswith("कितने मीटर चाहिए?") and "500" not in out, out
+    asyncio.run(run())
+
+
 def test_caller_hangup_gets_one_goodbye():
     async def run():
         llm = FakeLLM("ये संदेश कभी नहीं बोला जाना चाहिए।")
@@ -288,3 +299,25 @@ def test_hold_request_only_at_the_end():
     from app.pipeline.turn import hold_state
     assert hold_state("एक 2nd रुकिए.", "जी, बताइए।") == "request"
     assert hold_state("अरे रुकिए. मुझे यह चाहिए इंदौर में.", "जी, बताइए।") is None
+
+
+def test_tag_only_reply_after_the_acknowledgement_still_speaks():
+    """The caller asks for a human; the instant "जी," plays; the model answers with only [[HANDOFF]]. The "जी," is not
+    an answer: the caller must still hear the handoff line (it used to end in silence after "जी,")."""
+    async def run():
+        s, sent = make("buyer_qualification", "PVC Pipe", FakeLLM("[[HANDOFF]]"))
+        s.state = "listening"
+        s.fillers = {"जी,": b"\x00\x00" * 2400}
+        import random
+        random.seed(1)
+        orig = random.random
+        random.random = lambda: 0.9                                  # always acknowledge
+        try:
+            await say(s, "मुझे किसी इंसान से बात करनी है, बॉट से नहीं")
+        finally:
+            random.random = orig
+        assert s.filler_played == "जी,"
+        out = " ".join(spoken(sent))
+        assert len(out.replace("जी,", "").strip()) > 5, out          # a real handoff line, not just "जी,"
+        assert "HANDOFF" in s.pending_tags
+    asyncio.run(run())

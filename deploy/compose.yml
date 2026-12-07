@@ -1,0 +1,37 @@
+# One small VM in Mumbai: the app (gateway + call worker + consumers in one process, SQLite, in-process bus),
+# the on-device backup voice and Caddy for HTTPS. No tunnel: Exotel reaches the server directly.
+#
+#   DOMAIN=1-2-3-4.sslip.io docker compose -f deploy/compose.yml up -d --build
+#
+# Secrets come from ../.env on the VM (copied there by deploy/deploy.sh), never from the image.
+services:
+  app:
+    build: { context: .., dockerfile: Dockerfile }
+    env_file: ../.env
+    environment:
+      ROLE: all
+      PUBLIC_URL: https://${DOMAIN}
+      CALL_LIBRARY: "on"                 # recordings are visible in the console, behind ACCESS_CODE
+      LOCAL_TTS_URL: http://voice:8082
+      LOCAL_TTS_AUTOSTART: "0"           # the voice container is supervised by Docker, not by the app
+      # Sarvam only (the on-device MLX student runs only on Apple Silicon). Its second model is the fallback.
+      TALKER: ${TALKER:-sarvam:sarvam-105b-conversations,sarvam:sarvam-105b}
+      STATE_LLM: ${STATE_LLM:-sarvam:sarvam-105b}
+      JUDGE_LLM: ${JUDGE_LLM:-sarvam:sarvam-105b}
+      DATABASE_URL: sqlite+aiosqlite:////home/app/code/data/store/platform.db
+      BLOB_URL: /home/app/code/data/store
+      PORT: "7860"
+    volumes: [appdata:/home/app/code/data/store]
+    restart: unless-stopped
+    depends_on: [voice]
+  voice:
+    build: { context: .., dockerfile: deploy/Dockerfile.voice }
+    restart: unless-stopped
+  caddy:
+    image: caddy:2.10.2-alpine
+    environment: { DOMAIN: "${DOMAIN}" }
+    ports: ["80:80", "443:443"]
+    volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, caddydata:/data]
+    restart: unless-stopped
+    depends_on: [app]
+volumes: { appdata: {}, caddydata: {} }

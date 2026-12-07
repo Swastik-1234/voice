@@ -1,0 +1,15 @@
+# Backup voice service: Kokoro-82M on CPU (~0.3 s for a short reply). The app falls back to it when the cloud voice
+# fails or runs out of credit, so a caller never hears silence. Weights are fetched at build time, not per call.
+# Python 3.12: kokoro declares Requires-Python <3.13
+FROM python:3.12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends espeak-ng libsndfile1 && rm -rf /var/lib/apt/lists/*
+RUN useradd -m -u 1000 app
+WORKDIR /home/app/code
+COPY --chown=app deploy/requirements-voice.txt .
+RUN pip install --no-cache-dir -r requirements-voice.txt
+USER app
+COPY --chown=app app/__init__.py app/local_tts_server.py app/
+RUN python -c "from huggingface_hub import hf_hub_download as d; [d('hexgrad/Kokoro-82M', f) for f in ('config.json', 'kokoro-v1_0.pth', 'voices/hf_alpha.pt', 'voices/hm_omega.pt', 'voices/hm_psi.pt')]"
+ENV KOKORO_THREADS=2
+EXPOSE 8082
+CMD ["python", "-m", "app.local_tts_server", "--host", "0.0.0.0", "--port", "8082"]

@@ -15,7 +15,6 @@ usage: python -m training.persona.build_data
 """
 import json
 import random
-import re
 from collections import Counter
 from difflib import SequenceMatcher
 from pathlib import Path

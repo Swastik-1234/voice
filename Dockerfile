@@ -5,9 +5,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends libsndfile1 && 
 RUN useradd -m -u 1000 app
 WORKDIR /home/app/code
 COPY --chown=app requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt boto3   # boto3: S3/MinIO recordings (docker-compose.yml)
 COPY --chown=app . .
 USER app
+RUN mkdir -p data/store          # deploy/compose.yml mounts the persistent volume here (database, calls, gold labels)
 # public host defaults: recordings never served; set ACCESS_CODE as a secret
 ENV CALL_LIBRARY=off PORT=7860
 EXPOSE 7860

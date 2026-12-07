@@ -7,9 +7,12 @@ SR = 24000
 
 
 def test_budgets():
-    assert silence_budget_ms("मुझे 500", "कितने मीटर चाहिए आपको?") == 1100       # number without unit: wait
-    assert silence_budget_ms("बीस मीटर", "कितने मीटर चाहिए आपको?") == 200        # clear answer: fast path
-    assert silence_budget_ms("Sir hamara plan bahut accha hai.", "हाँ, बोलो?", human_is_pitching=True) == 500
+    from app.config import settings
+    assert silence_budget_ms("मुझे 500", "कितने मीटर चाहिए आपको?") == settings.endpoint_silence_incomplete_ms   # no unit yet: wait
+    assert silence_budget_ms("बीस मीटर", "कितने मीटर चाहिए आपको?") == settings.endpoint_silence_confident_ms  # clear answer
+    assert silence_budget_ms("Sir hamara plan bahut accha hai.", "हाँ, बोलो?", human_is_pitching=True) == settings.endpoint_silence_pitch_ms
+    assert settings.endpoint_silence_confident_ms < settings.endpoint_silence_ms < settings.endpoint_silence_uncertain_ms \
+        < settings.endpoint_silence_incomplete_ms
 
 
 def tone(ms):

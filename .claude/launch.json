@@ -8,6 +8,12 @@
       "port": 8765
     },
     {
+      "name": "voice-agent-ui-preview",
+      "runtimeExecutable": "/usr/bin/env",
+      "runtimeArgs": ["ACCESS_CODE=", ".venv/bin/uvicorn", "app.server:app", "--port", "8775"],
+      "port": 8775
+    },
+    {
       "name": "sarvam-baseline",
       "runtimeExecutable": ".venv/bin/uvicorn",
       "runtimeArgs": ["baseline.server:app", "--port", "8770"],

@@ -1,0 +1,16 @@
+# Infrastructure drill on the real production stack (Postgres, Redis Streams, MinIO, gateway, 2 workers, consumers)
+# with every AI call scripted: nothing paid can be reached (keys blanked), ₹0.
+#   docker compose -f docker-compose.yml -f deploy/drill.compose.yml up -d --build
+#   .venv/bin/python scripts/drill_platform.py
+x-drill: &drill
+  PROVIDERS: fake
+  ACCESS_CODE: ""
+  SARVAM_API_KEY: ""
+  DEEPGRAM_API_KEY: ""
+  GROQ_API_KEY: ""
+  CARTESIA_API_KEY: ""
+  LOST_CALL_AFTER_S: "20"
+services:
+  gateway: { environment: { <<: *drill, ROLE: gateway } }
+  worker: { environment: { <<: *drill, ROLE: worker, WORKER_CAPACITY: "20" } }
+  consumers: { environment: { <<: *drill, ROLE: consumers } }

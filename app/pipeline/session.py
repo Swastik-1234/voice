@@ -11,11 +11,15 @@ States: LISTENING -> THINKING (LLM running, no audio yet) -> SPEAKING -> LISTENI
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import hashlib
 import json
 import logging
+import random
 import re
 import time
 import uuid
+from contextlib import aclosing
 
 import numpy as np
 from dataclasses import dataclass, field
@@ -76,7 +80,9 @@ HANGUP = re.compile(r"(call|कॉल|फ़?ोन|phone)\s*(cut|कट|रख|
 SELLER_ALLOWED_RUPEES = {2999.0, 100.0, 3539.0}         # plan price, ~per BuyLead, price incl. GST
 SELLER_FORBIDDEN = re.compile(r"पेमेंट\s*(मिल|आ\s*गया|हो\s*गया)|payment\s*(received|mil)|एक्टिव\s*हो|activate|डिस्काउंट\s*(दे|मिल)|"
                               r"discount\s*(de|mil)|लिंक\s*भेज|link\s*bhej|कस्टम\s*(मिनी\s*)?प्लान|custom\s*plan", re.I)
-PHRASE_END = re.compile(r"([.!?।]+[\"')]?\s)|(,\s)")
+# a sentence also ends where the model glued the next one on without a space ("500 piece?Theek hai", seen from
+# gpt-oss): punctuation followed directly by a capital or Devanagari letter. Decimals ("2.5") are not affected.
+PHRASE_END = re.compile(r"([.!?।]+[\"')]?(?:\s|(?=[A-Z\u0900-\u097F]))|[!?।]+[\"')]?(?=\d))|(,\s)")
 BACKCHANNEL = {"haan", "haa", "ha", "ji", "hmm", "hm", "ok", "okay", "achha", "accha", "theek", "hai", "han",
                "हाँ", "हां", "जी", "हम्म", "ओके", "अच्छा", "ठीक", "है", "yes", "yeah", "right",
                "boliye", "bolo", "bataiye", "बोलिए", "बोलो", "बताइए",
@@ -169,6 +175,12 @@ class TurnMetrics:
     speculative: bool = False       # the reply was already being generated before the turn was committed
     ftr_ms: float | None = None     # Finalize sent -> final transcript (SquadStack's "FTR" latency)
     warm_voice: bool = False        # the reply used the TTS socket opened while the caller was talking
+    client_v2v_ms: float | None = None   # caller stops -> reply AUDIBLE at the caller (client playout report, RTT-corrected)
+    # per-stage trace (ms after the caller's last voice): where the time of this turn went
+    stt_final_ms: float | None = None   # the STT's final transcript arrived
+    commit_ms: float | None = None      # the turn was committed (LLM request sent)
+    first_token_ms: float | None = None # first LLM token
+    first_audio_ms: float | None = None # first reply audio sent to the client
 
 
 @dataclass
@@ -247,7 +259,6 @@ class CallSession:
                  state_llm: LLM | None = None):
         self.id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         self.pb, self.tts, self.llm = pb, tts, llm
-        import dataclasses
         tt_fields = {f.name for f in dataclasses.fields(type(settings.tt))}
         self.tt = dataclasses.replace(settings.tt, **{k: v for k, v in pb.plan.items() if k in tt_fields})
         self.silence_timeout_s = pb.plan.get("silence_timeout_s", settings.silence_timeout_s)
@@ -257,7 +268,6 @@ class CallSession:
         self.tracker_sentiment: str | None = None
         self.experiment = parse_experiment(settings.ab_experiment)
         if self.experiment:
-            import random
             ex = self.experiment
             ex["arm"] = random.choice("AB")
             ex["value"] = ex["values"][ex["arm"]]
@@ -271,7 +281,6 @@ class CallSession:
                 log.warning("AB_EXPERIMENT setting %r is not a TurnTaking field or silence_timeout_s: ignored", ex["setting"])
                 self.experiment = None
         # fingerprint of the behaviour config, stored on every call: lets live calls be compared by variant (A/B)
-        import hashlib
         self.config_variant = hashlib.sha1(json.dumps([dataclasses.asdict(self.tt), self.silence_timeout_s, self.max_call_s,
                                                        settings.talker, settings.tts_provider], sort_keys=True,
                                                       default=str).encode()).hexdigest()[:10]
@@ -342,6 +351,23 @@ class CallSession:
         self.silence_prompts = 0                    # Vapi-style call control: check in, then close, on silence
         self.spec_started = self.spec_hits = 0
         self.tts_stream = None
+        # playout protocol: every spoken thing is a numbered segment inside an audio GENERATION. An interruption
+        # starts a new generation; audio of an older one is never sent (the cancelled reply's last chunks used to be
+        # able to slip out after "clear"), and the client drops anything that arrives tagged with an old one.
+        self.gen = 0
+        self.seg = 0
+        self.seg_now: int | None = None              # segment of the reply being spoken
+        self.playout: dict[int, dict] = {}           # seg -> what the client reported it actually played
+        self.rtt_s: float | None = None              # client round trip (ping/pong)
+        self.echo_rms: list[float] = []              # mic loudness while the agent speaks (its echo)
+        self.vad_levels: list[float] = []            # caller loudness from VAD speech frames (before STT words exist)
+        self._tick_now = asyncio.Event()
+        self._pending_ftr: float | None = None        # Finalize -> final transcript time of the turn being committed
+        self._pending_ack_ms = 0                      # when the acknowledgement for that turn started
+        self._warm: dict | None = None                # TTS socket opened while the caller talks (next reply's voice)
+        self._finalized_burst = False
+        self.trace_finalize_t: float | None = None   # per-turn trace: when Finalize was sent / the final arrived
+        self.trace_final_t: float | None = None
         self.play_start: float | None = None      # call-time (s) when current reply audio began
         self.play_end: float = 0.0                # call-time (s) when queued audio finishes playing
         self.pending_tags: list[str] = []
@@ -406,7 +432,7 @@ class CallSession:
             self.reply_task.cancel()
         if self.spec:
             self.spec["task"].cancel()
-        if getattr(self, "_warm", None):
+        if self._warm:
             await self._warm["stream"].cancel()
             self._warm = None
         if self._turn_loop:
@@ -433,14 +459,22 @@ class CallSession:
             f, self._rms_buf = self._rms_buf[:512], self._rms_buf[512:]
             self.frame_rms.append(float(np.sqrt(np.mean(f * f))))
         probs = self.vad.process(pcm16)
+        if self.state == "speaking" and self.paused_at is None and probs:
+            # mic loudness while the agent talks = mostly its own voice leaking back (echo): learn its level
+            self.echo_rms = (self.echo_rms + self.frame_rms[-len(probs):])[-150:]
         for k, p in enumerate(probs):
             t = now - (len(probs) - 1 - k) * FRAME_MS / 1000
             if p >= settings.vad_threshold:
+                if p >= 0.8 and self.state == "listening" and self.now() > self.play_end + 0.3 and len(self.frame_rms) >= len(probs) - k:
+                    # the caller's own voice while they hold the floor: calibrates loudness from the first syllable,
+                    # so the fast (soft-pause) barge-in works before any STT word has been scored
+                    self.vad_levels = (self.vad_levels + [self.frame_rms[k - len(probs)]])[-300:]
                 self.speech_run_ms += FRAME_MS
                 self.silence_run_ms = 0
                 self.last_voice = t
                 if not self.in_speech and self.speech_run_ms >= self.tt.vad_speech_start_ms:
                     self.in_speech = True
+                    self._finalized_burst = False
                     self._open_warm_voice()
                     self.user_segments.append([t - self.speech_run_ms / 1000, t])
                     if self.turn_start is None:
@@ -451,11 +485,14 @@ class CallSession:
                 await self._maybe_barge_in()
             else:
                 self.silence_run_ms += FRAME_MS
+                if (self.in_speech and self.state == "listening" and not self._finalized_burst
+                        and self.silence_run_ms >= self.tt.finalize_after_ms):
+                    # the caller just stopped: make the STT emit what it has NOW instead of after its own
+                    # endpointing (short answers like "हां" otherwise surface ~1-1.5 s later, or never)
+                    self._finalized_burst = True
+                    self.trace_finalize_t = t
+                    asyncio.create_task(self.stt.finalize())
                 if self.silence_run_ms >= self.tt.vad_speech_end_ms:
-                    if self.in_speech and self.state == "listening":
-                        # the caller just stopped: make the STT emit what it has NOW instead of after its own
-                        # endpointing (short answers like "हां" otherwise surface ~1-1.5 s later, or never)
-                        asyncio.create_task(self.stt.finalize())
                     self.speech_run_ms = 0
                     self.in_speech = False
 
@@ -467,10 +504,25 @@ class CallSession:
     async def _maybe_soft_pause(self):
         """Stage 1 (~0.3 s): the caller's own loud voice over ours -> pause playback now, like a person stopping
         mid-word. STT words lag speech by 0.4-1.5 s, so waiting for them made the agent finish its sentence first."""
-        if (self.state != "speaking" or self.paused_at is not None or not self.user_level or self.false_pauses >= self.tt.soft_pause_max_false
+        if (self.state != "speaking" or self.paused_at is not None or self.false_pauses >= self.tt.soft_pause_max_false
                 or self.speech_run_ms < self.tt.soft_pause_min_speech_ms or len(self.frame_rms) < 10):
             return
-        if float(np.percentile(self.frame_rms[-10:], 75)) < self.tt.soft_pause_level_ratio * self.user_level:
+        # before the caller has spoken at all (interrupting the opening line) there is no level to compare with:
+        # an absolute floor for a voice close to the mic. A false pause costs ~1.3 s and resumes mid-word.
+        need = self.tt.soft_pause_level_ratio * self.user_level if self.user_level else self.tt.soft_pause_abs_rms
+        run = max(3, min(10, self.speech_run_ms // FRAME_MS))     # only the frames of THIS burst, not the quiet before it
+        echo = self.echo_rms[:-run] if len(self.echo_rms) > run else []
+        if len(echo) < 2 * run:
+            # the first ~0.6 s of the call's first line: our echo level is unknown, so loudness can't tell the caller
+            # from our own voice; the STT-confirmed barge-in still works here
+            return
+        if echo:
+            # never pause for our own voice coming back through the caller's speakers (a live call paused 5x on
+            # it). Compare like with like: a pause fires on how loud ~320 ms of speech is, so the echo is measured
+            # the same way, over its own 320 ms windows, and a real interruption must beat its loud ones (p90)
+            wins = np.lib.stride_tricks.sliding_window_view(np.asarray(echo, np.float32), run)
+            need = max(need, self.tt.soft_pause_echo_ratio * float(np.percentile(np.percentile(wins, 75, axis=1), 90)))
+        if float(np.percentile(self.frame_rms[-run:], 75)) < need:
             return                                 # quiet: background voice or our own echo, not the caller
         self.paused_at = self.now()
         await self.send_json({"type": "pause"})
@@ -524,13 +576,20 @@ class CallSession:
             need = 1                              # one clear word spoken loudly into the mic ("ruko", "sir") is enough
         # words starting within 0.8 s of the turn we just cut are the SAME sentence (we committed mid-utterance):
         # one word is enough evidence, and the undo below merges them back into that turn
-        continuation = (self.state == "thinking" and self.first_new_word is not None
-                        and self.first_new_word - self.committed_until < self.tt.continuation_gap_s)
+        continuation = (self.state in ("thinking", "speaking") and not self.undo_used and self.first_new_word is not None
+                        and self.first_new_word - self.committed_until < self.tt.continuation_gap_s
+                        and (self.state == "thinking" or self.play_start is None
+                             or self.now() - self.play_start < self.tt.continuation_max_played_s))
         if continuation:
             need = 1
         if len(self._real_words() if not continuation else self._turn_text().split()) < need:
             return
-        if self.state == "speaking":
+        if continuation:
+            # we committed too early: the caller paused between sentences and went on (fast replies are often
+            # already speaking by then). Reopen the turn and merge, instead of a broken reply + a second turn.
+            self.undo_used = True
+            await self._interrupt("premature_endpoint")
+        elif self.state == "speaking":
             await self._interrupt("barge_in")
         elif not self.undo_used:
             # We committed the turn too early; the caller was still talking. Undo ONCE and keep listening.
@@ -542,7 +601,11 @@ class CallSession:
     def user_level(self) -> float | None:
         # 75th percentile: the caller's own (near, loud) words dominate the top; stray background words
         # caught during the caller's turn sit at the bottom and must not drag the estimate down
-        return float(np.percentile(self.level_samples, 75)) if len(self.level_samples) >= 5 else None
+        if len(self.level_samples) >= 5:
+            return float(np.percentile(self.level_samples, 75))
+        if len(self.vad_levels) >= 15:                     # ~0.5 s of the caller's speech, VAD-confirmed
+            return float(np.percentile(self.vad_levels, 75))
+        return None
 
     def _word_energy(self, w: dict) -> float | None:
         a, b = int(w["start"] * 1000 / FRAME_MS), int(w["end"] * 1000 / FRAME_MS) + 1
@@ -565,6 +628,8 @@ class CallSession:
                     continue
             if w["end"] <= self.committed_until + 0.02:   # already used in a committed turn (interim->final)
                 continue
+            if ev.is_final and any(abs(w["start"] - x["start"]) < 0.03 for x in self.final_words[-60:]):
+                continue                              # restored by an undo and re-sent by the STT: never twice
             self.pending_word_end = max(self.pending_word_end, w["end"])
             if self.state == "listening" and w["end"] > self.last_voice:
                 # the STT heard speech the VAD missed (a quiet "खुद के इस्तेमाल के लिए"): without this the silence and
@@ -590,7 +655,10 @@ class CallSession:
         text = self._clean(ev)
         if ev.is_final:
             if text:
+                self.trace_final_t = self.now()
                 self.finals.append(text)
+                if self.state == "listening":
+                    self._tick_now.set()                 # decide now, not on the next 40 ms tick
                 self.final_confs.append(ev.confidence)
                 self.final_words += [w for w in ev.words if w.get("confidence", 1) >= self.tt.min_word_conf]
             self.interim = ""
@@ -610,11 +678,16 @@ class CallSession:
         self.hold_nudged = False
         self.finals, self.final_confs, self.final_words, self.interim, self.turn_start = [], [], [], "", None
         self.first_new_word = None
+        self.trace_final_t = None
 
     # ------------------------------------------------------------------ end-of-turn
     async def _turn_loop_fn(self):
         while not self.ended:
-            await asyncio.sleep(0.04)
+            try:
+                await asyncio.wait_for(self._tick_now.wait(), 0.04)
+            except asyncio.TimeoutError:
+                pass
+            self._tick_now.clear()
             try:
                 await self._tick()
             except Exception:
@@ -669,10 +742,14 @@ class CallSession:
         if self.interim:  # ask STT to flush the in-progress segment, wait briefly for it
             t_fin = time.monotonic()
             await self.stt.finalize()
+            seen = self._turn_text()
             for _ in range(20):            # Deepgram answers Finalize in ~100-400 ms; cutting at an interim splits turns
                 await asyncio.sleep(0.03)
                 if not self.interim:
                     break
+                if self._turn_text() != seen:      # the last word(s) arrived: redraft on them while the final is in flight
+                    seen = self._turn_text()
+                    await self._maybe_speculate(seen, (self.now() - self.last_voice) * 1000, budget)
             ftr = None if self.interim else round((time.monotonic() - t_fin) * 1000)
             if self.interim:            # take the interim as-is rather than stall
                 self.finals.append(self.interim)
@@ -681,6 +758,16 @@ class CallSession:
             if not self.finals and heard:   # the final re-scored the words below threshold: trust what we heard
                 self.finals, self.final_confs = [heard], [0.6]
         self._pending_ftr = ftr
+        final_text = " ".join(self.finals).strip()
+        if final_text and _norm_text(final_text) != _norm_text(text):
+            # the decision above was made on words that lacked the newest one (STT trails speech by ~0.3 s); the
+            # flushed final can change it ("…चाहिए" looked finished, "…चाहिए और" is not): decide again on it
+            hold2 = hold_state(final_text, last_agent)
+            budget2 = (self.tt.hold_request_max_ms if hold2 == "request" else self.tt.hold_max_ms) if hold2 else \
+                silence_budget_ms(final_text, last_agent, human_is_pitching=self.pb.ai_role == "customer")
+            if (self.now() - self.last_voice) * 1000 < budget2:
+                await self._event("endpoint_reconsidered", detail=f"{final_text[-40:]!r}: wait {budget2} ms")
+                return
         await self._commit_turn(silence_ms)
 
     def _persona_female(self) -> bool:
@@ -803,6 +890,7 @@ class CallSession:
         self.committed_until = max(self.committed_until, self.pending_word_end)
         conf = sum(self.final_confs) / len(self.final_confs) if self.final_confs else 1.0
         self.low_conf_streak = self.low_conf_streak + 1 if conf < call_state.LOW_ASR_CONF else 0
+        final_t = self.trace_final_t
         entry = TranscriptEntry("user", text, self.turn_start or self.last_voice, self.last_voice, round(conf, 3),
                                 words=self.final_words)
         self.transcript.append(entry)
@@ -811,13 +899,20 @@ class CallSession:
         self._clear_turn()
 
         m = TurnMetrics(turn=len(self.metrics) + 1, endpoint_ms=round(endpoint_ms), overlap=self.turn_held,
-                        ftr_ms=getattr(self, "_pending_ftr", None))
+                        ftr_ms=self._pending_ftr,
+                        stt_final_ms=round((final_t - self.last_voice) * 1000) if final_t else None,
+                        commit_ms=round((self.now() - self.last_voice) * 1000))
         self.turn_held = False
         self.metrics.append(m)
         snapshot = json.dumps(self.pb.slots, sort_keys=True, ensure_ascii=False)
         prev_user = [x["content"] for x in self.history[:-1] if x["role"] == "user"]
         hints = self._turn_hints(text, conf, self.low_conf_streak, self.slot_snapshots + [snapshot], prev_user)
         self.slot_snapshots.append(snapshot)
+        last_agent = next((x["content"] for x in reversed(self.history[:-1]) if x["role"] == "assistant"), "")
+        self.lead_before = (self.pb.lead, dict(self.pb.slots))          # restored if this turn is reopened
+        call_state.commit_turn(self.pb, text, last_agent)            # the lead form takes the caller's words
+        if self.pb.lead is not None:
+            await self.send_json({"type": "slots", "slots": self.pb.slots})
         if self.pb.ai_role == "agent":
             emo = caller_emotion(text, self.tracker_sentiment)
             if emo != self.caller_emotion:
@@ -853,7 +948,7 @@ class CallSession:
                 self.spec_hits += 1
                 m.speculative = True
             self.reply_task = asyncio.create_task(self._reply(hints, m, t_last_voice=self.last_voice, spec=spec))
-        m.ack_ms, self._pending_ack_ms = getattr(self, "_pending_ack_ms", 0), 0
+        m.ack_ms, self._pending_ack_ms = self._pending_ack_ms, 0
 
     def _guard(self, phrase: str) -> str | None:
         """Output grounding: the agent may only state a quantity or city the caller actually said (or the city on
@@ -929,15 +1024,18 @@ class CallSession:
         the commit reuses the draft and skips LLM first-token time (and part of the first sentence); if they keep
         talking or the words change, the draft is cancelled. Off for on-device models (compute) and for turns with
         side effects (speed change, hang-up, abuse)."""
-        # Measured (2 sim calls): 8 drafts, 0 reused. Drafts start in mid-sentence pauses and the caller continues;
-        # at the true end the last words arrive 0.3-0.4 s after speech, when the silence window has already elapsed.
-        # Turn-end latency is bound by STT delivery, not the LLM, so this is off by default (SPECULATE=1 to try).
-        if not self.speculate or self._student() or budget < 350 or silence_ms < 150 or self.in_speech:
+        # Re-measured on a live call (2026-12-02): the STT's FINAL arrives a median 541 ms after the caller's last
+        # voice, while the interim already holds the words. So the draft starts on the interim once the VAD has
+        # heard ~150 ms of silence and the turn is not a hold; when the final arrives with the same words (the usual
+        # case) the commit reuses the draft and the LLM's first-token time is hidden behind the STT's. A mismatch
+        # just cancels the draft (its HTTP stream is closed at once). Off for on-device models (compute).
+        if not self.speculate or self._student() or silence_ms < 150 or self.in_speech:
             return
-        if self.interim:
-            # draft only on FINAL words: interim text still lacked the last word or two, so drafts never matched the
-            # committed turn (0 of 8 reused). Finals arrive ~360 ms after speech (Finalize at 200 ms + FTR ~160 ms),
-            # inside a 400-500 ms budget: the draft gets a 50-150 ms head start on the LLM.
+        if budget >= self.tt.hold_max_ms:            # the caller is mid-thought or asked for a moment: no draft
+            return
+        if self.pending_word_end < self.last_voice - 0.25:
+            # the STT has not caught up with the end of the speech yet (interims trail by ~0.35 s): a draft now
+            # would miss the last word and be thrown away, at the price of a whole prompt of input tokens
             return
         if FASTER.search(text) or SLOWER.search(text) or HANGUP.search(text) or ABUSE.search(text):
             return
@@ -957,8 +1055,9 @@ class CallSession:
 
         async def run():
             try:
-                async for tok in self.llm.stream(msgs):
-                    q.put_nowait(tok)
+                async with aclosing(self.llm.stream(msgs)) as g:
+                    async for tok in g:
+                        q.put_nowait(tok)
                 q.put_nowait(_SPEC_END)
             except asyncio.CancelledError:
                 raise
@@ -1003,7 +1102,7 @@ class CallSession:
     def _open_warm_voice(self):
         """The caller started talking: open the next reply's TTS socket now. Connect + config is 160-300 ms; opened
         at reply time it was on the critical path whenever the LLM answered first (TTS first-audio p90 1,015 ms)."""
-        if getattr(self, "_warm", None) or self.ended:
+        if self._warm or self.ended:
             return
         pace = self._voice_pace()
 
@@ -1017,13 +1116,13 @@ class CallSession:
 
     async def _take_voice(self, m: TurnMetrics):
         """The warm socket if it matches this reply's pace and is fresh, else a new one."""
-        pace, w, self._warm = self._voice_pace(), getattr(self, "_warm", None), None
+        pace, w, self._warm = self._voice_pace(), self._warm, None
         if w and "pending" in w:
             try:
                 await asyncio.wait_for(asyncio.shield(w["pending"]), 0.05)
             except Exception:
                 pass
-            w, self._warm = getattr(self, "_warm", None), None
+            w, self._warm = self._warm, None
             if w and "pending" in w:
                 w = None
         if w and w.get("pace") == pace and time.monotonic() - w["t"] < WARM_MAX_S:
@@ -1047,19 +1146,36 @@ class CallSession:
         # local / fine-tuned students are served in the format they were trained on
         msgs = call_state.build_messages(self.history, hints, student=self._student())
 
+        if spec is None:
+            # the LLM request goes out FIRST; the voice (a warm socket, or a fresh 160-300 ms connect) is taken while
+            # the model works on its first token. These used to run one after the other.
+            spec = {"q": asyncio.Queue()}
+
+            async def fetch(q=spec["q"]):
+                try:
+                    async with aclosing(self.llm.stream(msgs)) as g:
+                        async for x in g:
+                            q.put_nowait(x)
+                    q.put_nowait(_SPEC_END)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    q.put_nowait(e)
+            spec["task"] = asyncio.create_task(fetch())
+
         async def tokens():
-            if spec is None:
-                async for x in self.llm.stream(msgs):
-                    yield x
-                return
-            while True:                              # the speculative draft, already partly generated
+            while True:                              # the LLM stream (or a speculative draft, already partly generated)
                 x = await spec["q"].get()
                 if x is _SPEC_END:
                     return
                 if isinstance(x, Exception):
                     raise x
                 yield x
-        self.tts_stream = await self._take_voice(m)
+        try:
+            self.tts_stream = await self._take_voice(m)
+        except BaseException:
+            spec["task"].cancel()
+            raise
         audio_task = asyncio.create_task(self._pump_audio(self.tts_stream, m, t_last_voice))
         stream = self.tts_stream
 
@@ -1079,101 +1195,110 @@ class CallSession:
         sentences, total_chars, capped = 0, 0, False
         ack_stripped = False
         try:
-            async for tok in tokens():
-                if guarded or capped or repeated or violated:
-                    break
-                if first_tok is None:
-                    first_tok = time.monotonic()
-                    m.llm_ttft_ms = round((first_tok - t_commit) * 1000)
-                full += tok
-                buf = normalize_tags(buf + tok)
-                # don't speak tags; hold back a partial "[[" until we know
-                if "[[" in buf and "]]" not in buf[buf.index("[["):]:
-                    continue
-                buf = TAG_RE.sub("", buf)
-                if first_push is None and self.filler_played and not ack_stripped:
-                    m_ack = ACK_LEAD.match(buf)
-                    if m_ack and m_ack.end() == len(buf):
-                        continue                              # only "जी," so far: wait before speaking it
-                    if m_ack:
-                        buf = buf[m_ack.end():]               # the filler already said it
-                    if buf.strip():
-                        ack_stripped = True
-                while True:
-                    mt = PHRASE_END.search(buf)
-                    # the FIRST phrase may break at an early comma so audio starts sooner; later ones need 25+ chars
-                    # chunked voices (Bulbul) synthesise each push separately: give them whole sentences, never
-                    # comma pieces, or prosody resets mid-sentence. Streaming voices (Cartesia/Kokoro) can start early.
-                    sentence_only = self.voice_needs_sentences
-                    # Bulbul: the first clause ("जी, ठीक है,") may go out alone so audio starts ~300 ms sooner; after
-                    # that only whole sentences (each push is synthesised separately; comma pieces sound choppy)
-                    min_comma = (8 if first_push is None else 10**6) if sentence_only else (2 if first_push is None else 25)
-                    if not mt or (mt.group(2) and mt.end() < min_comma):
+            # aclosing: leaving this loop early (cap, guard, regenerate, barge-in) closes the LLM stream at once
+            async with aclosing(tokens()) as token_stream:
+                async for tok in token_stream:
+                    if guarded or capped or repeated or violated:
                         break
-                    phrase, buf = buf[: mt.end()], buf[mt.end():]
-                    if not mt.group(2):
-                        sentences += 1
-                    if NARRATION.match(phrase):
-                        await self._event("narration_dropped", detail=phrase.strip()[:80])
+                    if first_tok is None:
+                        first_tok = time.monotonic()
+                        m.llm_ttft_ms = round((first_tok - t_commit) * 1000)
+                        m.first_token_ms = round((self.now() - t_last_voice) * 1000)
+                    full += tok
+                    buf = normalize_tags(buf + tok)
+                    # don't speak tags; hold back a partial "[[" until we know
+                    if "[[" in buf and "]]" not in buf[buf.index("[["):]:
                         continue
-                    if first_push is None:
-                        first_push = time.monotonic()
-                        self.tts_stream.first_push = first_push
-                    phrase = STRAY_TAG.sub("", MARKDOWN.sub("", phrase))
-                    total_chars += len(phrase)
-                    if not mt.group(2) and (total_chars >= MAX_REPLY_CHARS or sentences >= MAX_REPLY_SENTENCES):
-                        capped = True               # say up to this sentence, then stop (counted BEFORE grouping:
-                                                    # grouped text used to bypass the cap -> 27-41 s monologues)
-                    if sentence_only and first_push is not None and pushed_first:
-                        # after the first sentence, collect the rest and synthesise it as ONE segment: the LLM finishes
-                        # long before sentence 1 has played, and one segment keeps the intonation continuous
-                        rest += phrase
-                        if len(rest) < 160 and not capped:
+                    buf = TAG_RE.sub("", buf)
+                    if first_push is None and self.filler_played and not ack_stripped:
+                        m_ack = ACK_LEAD.match(buf)
+                        if m_ack and m_ack.end() == len(buf):
+                            continue                              # only "जी," so far: wait before speaking it
+                        if m_ack:
+                            buf = buf[m_ack.end():]               # the filler already said it
+                        if buf.strip():
+                            ack_stripped = True
+                    while True:
+                        mt = PHRASE_END.search(buf)
+                        # the FIRST phrase may break at an early comma so audio starts sooner; later ones need 25+ chars
+                        # chunked voices (Bulbul) synthesise each push separately: give them whole sentences, never
+                        # comma pieces, or prosody resets mid-sentence. Streaming voices (Cartesia/Kokoro) can start early.
+                        sentence_only = self.voice_needs_sentences
+                        # Bulbul: the first clause ("जी, ठीक है,") may go out alone so audio starts ~300 ms sooner; after
+                        # that only whole sentences (each push is synthesised separately; comma pieces sound choppy)
+                        min_comma = (8 if first_push is None else 10**6) if sentence_only else (2 if first_push is None else 25)
+                        if not mt or (mt.group(2) and mt.end() < min_comma):
+                            break
+                        phrase, buf = buf[: mt.end()], buf[mt.end():]
+                        if not mt.group(2):
+                            sentences += 1
+                        if NARRATION.match(phrase):
+                            await self._event("narration_dropped", detail=phrase.strip()[:80])
                             continue
-                        phrase, rest = rest, ""
-                    if not pushed_first and not retry:
-                        probe = held + phrase
-                        m_lead = ACK_LEAD.match(probe)
-                        core = probe[m_lead.end():] if m_lead else probe
-                        if mt.group(2) and len(_norm_text(core)) < 12:
-                            # streaming voices (Kokoro) start at the first comma: "जी," alone can't be checked for
-                            # repetition (a live call asked the same read-back 3x); wait for the next piece
-                            held = probe
-                            continue
-                        phrase, held = probe, ""
-                    bad = self._persona_violation(phrase)
-                    if bad and not pushed_first and not retry:
-                        violated = bad                        # nothing spoken yet: regenerate once with the fix
-                        break
-                    if bad:                                   # the retry broke it too, or mid-reply: drop it, stop
-                        await self._event("persona_guard", detail=f"{bad}: {phrase.strip()[:80]}")
-                        if pushed_first:
-                            capped, full = True, self.agent_text_now
-                        else:
-                            guarded = "अच्छा, बोलिए।"          # never leave the trainee in silence
-                        break
-                    if not pushed_first and not retry and self._repeats_recent(phrase):
-                        repeated = True                       # nothing spoken yet: regenerate once, differently
-                        break
-                    pushed_first = True
-                    safe = self._guard(phrase)
-                    if safe:
-                        await self._event("guard_ungrounded", detail=phrase.strip()[:80])
-                        guarded = safe
-                        break
-                    phrase = spoken_hindi(phrase) if sentence_only else phrase
-                    self.agent_text_now += phrase
-                    await self.tts_stream.push_text(phrase)
-                    if capped:
-                        break
-            if spec:
-                spec["task"].cancel()               # capped/guarded: stop generating the rest of the draft
+                        if first_push is None:
+                            first_push = time.monotonic()
+                            self.tts_stream.first_push = first_push
+                        phrase = STRAY_TAG.sub("", MARKDOWN.sub("", phrase))
+                        total_chars += len(phrase)
+                        if not mt.group(2) and (total_chars >= MAX_REPLY_CHARS or sentences >= MAX_REPLY_SENTENCES):
+                            capped = True
+                        if (not mt.group(2) and self.pb.ai_role == "agent"
+                                and phrase.rstrip().rstrip("\"')").endswith(("?", "؟"))):
+                            # ONE question per reply, enforced: everything after it is a second question or, worse, the
+                            # model answering for the caller ("500 piece? Theek hai, 500 piece… Indore?", gpt-oss)
+                            capped = True               # say up to this sentence, then stop (counted BEFORE grouping:
+                                                        # grouped text used to bypass the cap -> 27-41 s monologues)
+                        if sentence_only and first_push is not None and pushed_first:
+                            # after the first sentence, collect the rest and synthesise it as ONE segment: the LLM finishes
+                            # long before sentence 1 has played, and one segment keeps the intonation continuous
+                            rest += phrase
+                            if len(rest) < 160 and not capped:
+                                continue
+                            phrase, rest = rest, ""
+                        if not pushed_first and not retry:
+                            probe = held + phrase
+                            m_lead = ACK_LEAD.match(probe)
+                            core = probe[m_lead.end():] if m_lead else probe
+                            if mt.group(2) and len(_norm_text(core)) < 12:
+                                # streaming voices (Kokoro) start at the first comma: "जी," alone can't be checked for
+                                # repetition (a live call asked the same read-back 3x); wait for the next piece
+                                held = probe
+                                continue
+                            phrase, held = probe, ""
+                        bad = self._persona_violation(phrase)
+                        if bad and not pushed_first and not retry:
+                            violated = bad                        # nothing spoken yet: regenerate once with the fix
+                            break
+                        if bad:                                   # the retry broke it too, or mid-reply: drop it, stop
+                            await self._event("persona_guard", detail=f"{bad}: {phrase.strip()[:80]}")
+                            if pushed_first:
+                                capped, full = True, self.agent_text_now
+                            else:
+                                guarded = "अच्छा, बोलिए।"          # never leave the trainee in silence
+                            break
+                        if not pushed_first and not retry and self._repeats_recent(phrase):
+                            repeated = True                       # nothing spoken yet: regenerate once, differently
+                            break
+                        pushed_first = True
+                        safe = self._guard(phrase)
+                        if safe:
+                            await self._event("guard_ungrounded", detail=phrase.strip()[:80])
+                            guarded = safe
+                            break
+                        phrase = spoken_hindi(phrase) if sentence_only else phrase
+                        self.agent_text_now += phrase
+                        await self.tts_stream.push_text(phrase)
+                        if capped:
+                            break
+            spec["task"].cancel()                   # capped/guarded: stop generating the rest (no-op when finished)
             if violated:
+                spec["task"].cancel()
                 await self.tts_stream.cancel()
                 audio_task.cancel()
                 await self._event("persona_guard", detail=f"{violated}: regenerated")
                 return await self._reply(hints + "\n" + persona_rules.LIVE_FIX[violated], m, t_last_voice, retry=True)
             if repeated:
+                spec["task"].cancel()
                 await self.tts_stream.cancel()
                 audio_task.cancel()
                 await self._event("repeat_regenerated")
@@ -1202,7 +1327,10 @@ class CallSession:
                     guarded = safe
             if guarded:
                 buf, full = guarded, (self.agent_text_now + " " + guarded).strip()
-            if not buf and not self.agent_text_now.strip():
+            said_now = self.agent_text_now.strip()
+            if self.filler_played and said_now == self.filler_played.strip():
+                said_now = ""                     # the instant "जी," acknowledgement is not an answer
+            if not buf and not said_now:
                 # the reply was ONLY a hidden tag: never hand off / hang up / switch channel in silence (a live
                 # "मुझे इंसान से बात करनी है" got [[HANDOFF]] alone and the call ended without a word)
                 tag = next(iter(TAG_RE.findall(normalize_tags(full))), None)
@@ -1221,11 +1349,11 @@ class CallSession:
             await audio_task
         except asyncio.CancelledError:
             audio_task.cancel()
-            if spec:
-                spec["task"].cancel()
+            spec["task"].cancel()
             raise
         except Exception as e:
             log.exception("reply failed")
+            spec["task"].cancel()
             audio_task.cancel()
             await self._event("error", detail=str(e)[:200])
             return
@@ -1268,7 +1396,6 @@ class CallSession:
 
     async def _play_nudge(self, kind: str) -> str | None:
         """Play a pre-synthesised hold nudge now; the caller keeps the floor (no state change, no LLM)."""
-        import random
         role = "customer" if self.pb.ai_role == "customer" else "agent"
         pool = [t for t in NUDGES.get((role, kind), []) if t in self.nudges and t != self.last_nudge]
         if not pool:
@@ -1280,13 +1407,13 @@ class CallSession:
         self.agent_segments.append([start, start + len(pcm) / 2 / settings.tts_sample_rate])
         self.rec.add_agent(start, pcm, settings.tts_sample_rate)
         self.play_end = self.agent_segments[-1][1]
-        await self.send_audio_out(pcm)
+        await self._begin_seg("nudge")
+        await self._send_audio(self.gen, pcm)
         return text
 
     async def _play_filler(self, m: TurnMetrics, force: bool = False):
         """Play a short acknowledgement right away; the real reply queues behind it on the client.
         force=True: the latency guard (the reply is late, so silence would be worse than an acknowledgement)."""
-        import random
         if not force:
             self.filler_played = None
         elif self.filler_played:
@@ -1305,7 +1432,8 @@ class CallSession:
         self.agent_segments.append([start, start + len(pcm) / 2 / settings.tts_sample_rate])
         self.rec.add_agent(start, pcm, settings.tts_sample_rate)
         self.play_end = self.agent_segments[-1][1]
-        await self.send_audio_out(pcm)
+        await self._begin_seg("filler")
+        await self._send_audio(self.gen, pcm)
 
     async def _abuse_reply(self):
         if self.abuse_strikes == 1:
@@ -1334,25 +1462,29 @@ class CallSession:
         await self.send_json({"type": "agent_text", "text": text, "interrupted": False})
 
     async def _pump_audio(self, stream, m: TurnMetrics | None, t_last_voice: float | None):
-        first = True
+        first, gen = True, self.gen
         async for chunk in stream.audio():
+            if gen != self.gen:
+                return                                   # interrupted: not one more chunk of this reply
             now = self.now()
             if first:
                 first = False
+                self.seg_now = await self._begin_seg("reply" if m is not None else "line", m, t_last_voice)
                 self.play_start = max(now, self.play_end)
                 self.play_end = self.play_start
                 self.agent_segments.append([self.play_start, self.play_start])
                 if m is not None:
                     m.tts_ttfb_ms = round((time.monotonic() - getattr(stream, "first_push", time.monotonic())) * 1000)
                     if t_last_voice is not None:
-                        m.voice_to_voice_ms = round((self.now() - t_last_voice) * 1000)
+                        m.voice_to_voice_ms = m.first_audio_ms = round((self.now() - t_last_voice) * 1000)
                 self.false_pauses = 0
                 await self._set_state("speaking")
+            if not await self._send_audio(gen, chunk):
+                return
             dur = len(chunk) / 2 / settings.tts_sample_rate
             self.rec.add_agent(self.play_end, chunk, settings.tts_sample_rate)
             self.play_end += dur
             self.agent_segments[-1][1] = self.play_end
-            await self.send_audio_out(chunk)
 
     async def _on_reply_played(self):
         # a 1-2 word "haan/hmm" said while the agent spoke is a backchannel, not a new turn
@@ -1380,18 +1512,25 @@ class CallSession:
 
     # ------------------------------------------------------------------ barge-in
     async def _interrupt(self, reason: str):
+        """Barge-in, in the order that matters: (1) a new audio generation, so nothing more of this reply can be sent;
+        (2) cancel the LLM and TTS streams; (3) tell the client to drop everything queued; (4) keep in history only
+        what the caller actually HEARD (from the client's playout report when there is one)."""
         was = self.state
+        self.gen += 1
         reply_done = self.reply_task is not None and self.reply_task.done()   # full text already recorded
         if self.reply_task and not self.reply_task.done():
             self.reply_task.cancel()
         if self.tts_stream:
             await self.tts_stream.cancel()
-        await self.send_json({"type": "clear"})        # client drops queued audio instantly
+        await self.send_json({"type": "clear", "gen": self.gen})        # client drops queued audio instantly
         stopped_at = self.paused_at if self.paused_at is not None else self.now()   # audio stopped at the pause
         self.paused_at = None
-        if was == "speaking":
-            played = max(0.0, stopped_at - (self.play_start or stopped_at))
+        reopen = reason == "premature_endpoint"
+        if was == "speaking" and not reopen:
+            played = self._played_s(self.seg_now, stopped_at)
             heard = self.tts_stream.spoken_text_until(played) if self.tts_stream else ""
+            if self.seg_now in self.playout:
+                self.playout[self.seg_now]["cut"] = True
             # the model must only remember what the caller actually HEARD
             if reply_done and self.history and self.history[-1]["role"] == "assistant" and self.transcript \
                     and self.transcript[-1].role == "assistant":
@@ -1404,26 +1543,109 @@ class CallSession:
                 self.history.append({"role": "assistant", "content": (heard + " —").strip()})
                 self.transcript.append(TranscriptEntry("assistant", heard, self.play_start or 0, self.now(), interrupted=True))
                 await self.send_json({"type": "agent_text", "text": heard, "interrupted": True})
+            if self.seg_now in self.playout:
+                self.playout[self.seg_now]["entry"] = (len(self.history) - 1, self.transcript[-1], self.tts_stream)
             if self.agent_segments:
                 self.agent_segments[-1][1] = self.now()
             if self.metrics:
                 self.metrics[-1].interrupted = True
-        elif was == "thinking":
-            # restore the prematurely-committed user text so the continuation is appended to it
+        elif was == "thinking" or (was == "speaking" and reopen):
+            # the turn was committed too early: drop the reply the caller barely heard (if it was already recorded)
+            # and restore the caller's words, so the continuation is appended to the SAME turn
+            if reply_done and self.history and self.history[-1]["role"] == "assistant":
+                self.history.pop()
+                if self.transcript and self.transcript[-1].role == "assistant":
+                    self.transcript.pop()
+                await self.send_json({"type": "agent_retract"})
+            if self.agent_segments and was == "speaking":
+                self.agent_segments[-1][1] = self.now()
             if self.history and self.history[-1]["role"] == "user":
                 self.committed_until = self.prev_committed_until
                 prev = self.history.pop()["content"]
-                self.transcript.pop()
+                if getattr(self, "lead_before", None) and self.pb.lead is not None:
+                    self.pb.lead, self.pb.slots = self.lead_before   # the merged turn is applied once, as a whole
+                    self.lead_before = None
+                entry = self.transcript.pop() if self.transcript and self.transcript[-1].role == "user" else None
                 self.finals.insert(0, prev)
                 self.final_confs.insert(0, 1.0)
+                self.final_words = list(entry.words if entry else []) + self.final_words   # dedupes the STT's re-sends
+                if entry and (self.turn_start is None or entry.t_start < self.turn_start):
+                    self.turn_start = entry.t_start
                 if self.metrics:
                     self.metrics.pop()
                 await self.send_json({"type": "user_retract"})
         self.play_end = self.now()
         self.pending_tags = []
         self.agent_text_now = ""
-        await self._event(reason)
+        detail = {}
+        if was == "speaking" and self.user_segments:
+            # caller's voice onset -> our audio stopped (pause or clear): the barge-in latency the caller feels
+            detail["stop_ms"] = max(0, round((stopped_at - self.user_segments[-1][0]) * 1000))
+        await self._event(reason, **detail)
         await self._set_state("listening")
+
+    def _played_s(self, seg: int | None, at: float) -> float:
+        """How much of segment `seg` the caller has heard by call-time `at`. The client's playout report is the
+        truth (network delay, its jitter buffer, a pause); the server's own send-time clock is the fallback."""
+        est = max(0.0, at - (self.play_start or at))
+        p = self.playout.get(seg) if seg is not None else None
+        if not p or p.get("rep_t") is None or at - p["rep_t"] > 1.0:
+            return est
+        heard = p["played_ms"] / 1000
+        if p.get("state") == "playing":
+            heard += max(0.0, at - p["rep_t"])
+        return max(0.0, heard)
+
+    async def on_client_msg(self, d: dict):
+        """Client -> server control messages (everything except audio and "end")."""
+        t = d.get("type")
+        if t == "ping":
+            await self.send_json({"type": "pong", "c": d.get("c")})
+        elif t == "playout":
+            await self._on_playout(d)
+
+    async def _on_playout(self, d: dict):
+        """{"type": "playout", "seg", "gen", "played_ms", "state": playing|paused|done|cleared, "audible_in_ms"?,
+        "rtt_ms"?}: what the caller's speaker actually played of a segment."""
+        p = self.playout.get(d.get("seg"))
+        if p is None:
+            return
+        now = self.now()
+        if d.get("rtt_ms") is not None:
+            self.rtt_s = max(0.0, float(d["rtt_ms"]) / 1000)
+        one_way = (self.rtt_s or 0.0) / 2
+        p["played_ms"], p["state"], p["rep_t"] = float(d.get("played_ms") or 0), d.get("state"), now - one_way
+        if d.get("audible_in_ms") is not None and p.get("audible_t") is None:
+            p["audible_t"] = now - one_way + float(d["audible_in_ms"]) / 1000
+            m, tlv = p.get("m"), p.get("t_last_voice")
+            if m is not None and tlv is not None:
+                m.client_v2v_ms = round((p["audible_t"] - tlv) * 1000)
+        if d.get("state") == "cleared" and p.get("entry"):
+            # exact correction of what was heard: the interruption used the best estimate at that moment
+            idx, entry, stream = p.pop("entry")
+            heard = stream.spoken_text_until(p["played_ms"] / 1000) if stream else entry.text
+            if heard != entry.text and abs(len(heard) - len(entry.text)) >= 4:
+                entry.text = heard
+                if 0 <= idx < len(self.history) and self.history[idx]["role"] == "assistant":
+                    self.history[idx]["content"] = (heard + " —").strip()
+                await self.send_json({"type": "agent_text", "text": heard, "interrupted": True, "replace": True})
+
+    async def _begin_seg(self, kind: str, m: TurnMetrics | None = None, t_last_voice: float | None = None) -> int:
+        self.seg += 1
+        self.playout[self.seg] = {"kind": kind, "gen": self.gen, "sent_t": self.now(), "m": m, "t_last_voice": t_last_voice,
+                                  "played_ms": 0.0, "rep_t": None, "state": None}
+        if len(self.playout) > 200:
+            for k in sorted(self.playout)[:-100]:
+                self.playout.pop(k, None)
+        await self.send_json({"type": "seg", "gen": self.gen, "seg": self.seg, "kind": kind})
+        return self.seg
+
+    async def _send_audio(self, gen: int, pcm: bytes) -> bool:
+        """The ONLY way audio leaves the session: refused if an interruption has started a new generation since."""
+        if gen != self.gen:
+            return False
+        await self.send_audio_out(pcm)
+        return True
 
     # ------------------------------------------------------------------ persistence
     def to_record(self) -> dict:
@@ -1441,10 +1663,18 @@ class CallSession:
                           "tts": settings.tts_provider},
         }
 
-    def save(self) -> dict:
-        settings.calls_dir.mkdir(parents=True, exist_ok=True)
-        rec = redact_record(self.to_record())          # PII never reaches disk in clear text
+    def finalize(self) -> tuple[dict, bytes]:
+        """The redacted call record and the stereo recording, for whoever stores them (the call worker puts them
+        in the blob store)."""
+        rec = redact_record(self.to_record())          # PII never leaves the session in clear text
         rec["created_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-        rec["audio"] = str(self.rec.save(settings.calls_dir / f"{self.id}.wav").name)
+        rec["audio"] = f"{self.id}.wav"
+        return rec, self.rec.to_wav_bytes()
+
+    def save(self) -> dict:
+        """Writes both to settings.calls_dir (scripts, the gym and tests that run a session without the platform)."""
+        settings.calls_dir.mkdir(parents=True, exist_ok=True)
+        rec, wav = self.finalize()
+        (settings.calls_dir / rec["audio"]).write_bytes(wav)
         (settings.calls_dir / f"{self.id}.json").write_text(json.dumps(rec, ensure_ascii=False, indent=2))
         return rec

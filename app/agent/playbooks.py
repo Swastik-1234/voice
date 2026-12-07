@@ -8,6 +8,7 @@ Three modes share one engine:
 from __future__ import annotations
 
 import json
+import os
 import re
 import random
 from dataclasses import dataclass, field
@@ -73,6 +74,8 @@ class Playbook:
     # Per-scenario behaviour plan (Vapi's per-assistant plan idea): overrides for config.TurnTaking fields and the
     # call-control limits, so a scenario is tuned in data, not code
     plan: dict = field(default_factory=dict)
+    # buyer qualification: the lead form kept by code (app/agent/tracker.py); None for the other modes
+    lead: dict | None = None
 
     def system_prompt(self) -> str:
         return BUILDERS[self.id](self)
@@ -111,6 +114,9 @@ ESCALATION (end your reply with exactly one tag when needed; tags are not spoken
 - [[HANDOFF]] buyer is angry, asks for a human, sensitive issue, or you failed to understand twice.
 - [[WHATSAPP]] buyer is busy / wants details in writing / bad audio.
 - [[END_CALL]] after closing, or if wrong number / not interested.
+
+EVERY TURN you get a private LEAD FORM with a NEXT STEP, kept by code from what the buyer actually said. Do that next
+step, in your own words. Never ask or read back a field marked SETTLED. A quantity range ("100 se 200 kg") stays a range.
 
 CATEGORIES WE COVER: {cat}. Ask the key specs given in the CALL STATE hint. Never quote prices (you are not a seller).
 
@@ -342,11 +348,13 @@ def make_playbook(mode: str, scenario: str | dict | None = None) -> Playbook:
     if mode == "buyer_qualification":
         ctx = scenario if isinstance(scenario, dict) else (
             next((e for e in BUYER_ENQUIRIES if e["searched"] == scenario), None) or random.choice(BUYER_ENQUIRIES))
+        from app.agent.tracker import new_state
         return Playbook(mode, "Buyer requirement qualification", "agent", AGENT_VOICE, json.loads(json.dumps(BUYER_SLOTS)),
                         f"Namaste {ctx['buyer_name']}, main Asha bol rahi hoon IndiaMART se. Aapne abhi {ctx['enquiry']} ke liye enquiry ki thi, do minute baat kar sakte hain?",
-                        ctx)
+                        ctx, lead=new_state(ctx) if os.getenv("LEAD_TRACKER", "on") != "off" else None)
     if mode == "seller_pitch":
-        ctx = next((s for s in SELLER_LEADS if s["seller_name"] == scenario), None) or SELLER_LEADS[0]
+        ctx = scenario if isinstance(scenario, dict) else (
+            next((s for s in SELLER_LEADS if s["seller_name"] == scenario), None) or SELLER_LEADS[0])
         return Playbook(mode, "Seller package pitch", "agent", AGENT_VOICE, json.loads(json.dumps(SELLER_SLOTS)),
                         f"Namaste {ctx['seller_name']}, main Asha, IndiaMART se. Aapne humare paid plans mein interest dikhaya tha, kya abhi do minute baat ho sakti hai?",
                         ctx)

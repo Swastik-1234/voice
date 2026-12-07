@@ -5,8 +5,12 @@ from app.pipeline.session import ABUSE, FASTER, HANGUP, SLOWER, CallSession
 READBACK = "तो 2,500 मीटर पीवीसी पाइप, सही है?"
 
 
+TRACKER_LINES = ("LEAD FORM", "NEXT STEP", "SETTLED", "Ask at most ONE")
+
+
 def extra(pb, text, conf, last=""):
-    return "\n".join(hints_for_turn(pb, text, conf, 0, last).split("\n")[1:])
+    """The safety hints only (line 0 is the slot JSON; the lead form's lines are tested in test_tracker.py)."""
+    return "\n".join(l for l in hints_for_turn(pb, text, conf, 0, last).split("\n")[1:] if not l.startswith(TRACKER_LINES))
 
 
 def test_negation_guard_on_readback():
@@ -18,9 +22,11 @@ def test_negation_guard_on_readback():
 
 
 def test_repeat_counts_as_confirmation():
+    from app.agent.state import commit_turn
     pb = make_playbook("buyer_qualification", "PVC Pipe")
-    pb.slots["quantity"] = {"value": 20, "unit": "meter"}
-    assert "matches 20 meter" in extra(pb, "बीस", 0.7)
+    commit_turn(pb, "बीस मीटर चाहिए", "कितने मीटर चाहिए?")
+    h = hints_for_turn(pb, "बीस", 0.7, 0, "ठीक है, और कुछ?")
+    assert "quantity: 20 meter [confirmed]" in h and "Speech recognition confidence was low" not in h
 
 
 def test_grounding_readback_plus_yes():
@@ -54,3 +60,24 @@ def test_output_guards():
     assert s._guard("कस्टम मिनी प्लान का सालाना खर्च 30,000 रुपये होगा।")
     assert s._guard("जी, आपका पेमेंट मिल गया है।")
     assert s._guard("प्लान 2,999 रुपये महीने का है।") is None
+
+
+def test_long_call_context_is_bounded_and_cache_friendly():
+    from app.agent.state import WINDOW_STEP, build_messages
+    system = {"role": "system", "content": "PERSONA PROMPT " * 200}
+    hist, sizes, prefixes = [system], [], []
+    for i in range(80):                                   # a 40-exchange (~15 minute) call
+        hist.append({"role": "user", "content": f"caller turn {i}: मुझे पाँच सौ पीस चाहिए, दिल्ली में " * 2})
+        msgs = build_messages(hist, "hint")
+        sizes.append(sum(len(m["content"]) for m in msgs))
+        prefixes.append(msgs[0]["content"])
+        hist.append({"role": "assistant", "content": f"agent turn {i}: जी, नोट कर लिया। और कुछ?"})
+    assert max(sizes[40:]) < 2.2 * sizes[20], sizes        # grows in steps, not without bound
+    assert sizes[-1] < sizes[39] * 1.6
+    # the prefix (system + digest) changes only every WINDOW_STEP messages, so prompt caches keep hitting
+    changes = sum(1 for a, b in zip(prefixes, prefixes[1:]) if a != b)
+    assert changes <= (80 * 2) // WINDOW_STEP + 1
+    # the oldest facts survive in the digest
+    msgs = build_messages(hist, "hint")
+    assert "caller turn 0" in msgs[0]["content"] and any(m["content"].startswith("caller turn 79") for m in msgs[1:])
+    assert not any(m["content"].startswith("caller turn 0") for m in msgs[1:])

@@ -11,10 +11,10 @@ import json
 import re
 import logging
 
+from app.agent import tracker
 from app.agent.entities import extract_quantities, same_quantity
 from app.agent.knowledge import CITY_HI, confusable_with, match_city, search_catalog
 from app.agent.playbooks import Playbook
-from app.config import settings
 from app.providers.base import LLM
 
 log = logging.getLogger("state")
@@ -35,44 +35,22 @@ def is_readback(agent_text: str) -> bool:
 def hints_for_turn(pb: Playbook, user_text: str, asr_conf: float, low_conf_streak: int, last_agent: str = "") -> str:
     lines = [f"CALL STATE (live, private): {json.dumps(pb.slots, ensure_ascii=False)}"]
     consistent = False      # the caller's words fit what we asked/know: low ASR confidence alone is no reason to re-ask
+    lead_after = None
     if pb.id == "buyer_qualification":
         hits = [h for h in search_catalog(user_text) if h["score"] >= 80]
         if hits:
-            h = hits[0]
-            lines.append(f"Catalogue match for what caller just said: {h['name']} -> ask about {', '.join(h['specs'][:2])}.")
-            other = confusable_with(h["name"])
+            other = confusable_with(hits[0]["name"])
             if other:
-                lines.append(f"WARNING: '{h['name']}' is easily confused with '{other}'. Confirm which one.")
-        qs = extract_quantities(user_text)
-        prev = pb.slots.get("quantity") if isinstance(pb.slots.get("quantity"), dict) else None
-        expected_city = pb.context.get("city")
-        city = match_city(user_text, [expected_city] if expected_city else None)
-        if city:
-            consistent = True
-            if city[1].lower() == city[0].lower() or city[1] in CITY_HI:
-                lines.append(f"Caller's city: {city[0]}. Accept it; do NOT ask the city again.")
-            else:   # sound-alike ("Indoor"): right when we asked for the city, but "indoor camera" also exists
-                lines.append(f"Caller probably said the city {city[0]} (heard '{city[1]}'). If you asked for the city, "
-                             f"accept it and move on; do not ask again.")
-        if qs and prev and not qs[0]["unit"] and prev.get("unit") and abs(qs[0]["value"] - (prev.get("value") or -1)) < 1e-6:
-            # "बीस" after we already have 20 meter: a repeat, not a new number without a unit
-            consistent = True
-            lines.append(f"Caller repeated {qs[0]['value']:g}: matches {prev.get('value')} {prev.get('unit')} we have. "
-                         f"Treat as confirmed and move to the next question.")
-        elif qs and prev and qs[0]["unit"] and same_quantity(qs[0], prev):
-            consistent = True
-            lines.append(f"Caller confirmed {prev.get('value')} {prev.get('unit')} again. Treat as confirmed; do NOT read it "
-                         f"back again, move to the next question.")
-        elif qs:
-            q = qs[0]
-            if prev and pb.slots.get("confirmed_quantity") and q["unit"] and not same_quantity(q, prev):
-                # a confirmed entity never changes silently: ASR errors often surface as a "new" number later
-                lines.append(f"CONFLICT: caller earlier CONFIRMED {prev.get('value')} {prev.get('unit')}, but now we heard "
-                             f"{q['value']:g} {q['unit']}. Do not assume either; ask which one is correct.")
-            elif q["unit"]:
-                lines.append(f"Parsed quantity: {q['value']:g} {q['unit']}. Read it back to confirm.")
-            else:
-                lines.append(f"Heard number {q['value']:g} but NO UNIT. Ask the unit (kg / piece / meter...).")
+                lines.append(f"WARNING: '{hits[0]['name']}' is easily confused with '{other}'. Confirm which one.")
+        if pb.lead is None:
+            _legacy_buyer_hints(pb, user_text, lines)
+            consistent = consistent or _legacy_consistent(pb, user_text)
+        if pb.lead is not None:
+            # the lead form decides what is settled and what to ask next (pure: the draft and the commit agree)
+            lead_after = tracker.observe(pb.lead, user_text, last_agent, pb.context)
+            changed = any(lead_after[k]["value"] != pb.lead[k]["value"] or lead_after[k]["status"] != pb.lead[k]["status"]
+                          for k in tracker.FIELDS)
+            consistent = consistent or changed          # the words fit the form: low ASR confidence alone is no reason to re-ask
     words = re.sub(r"[^\w\u0900-\u097F ]", " ", user_text.lower()).split()
     readback = pb.ai_role == "agent" and is_readback(last_agent)
     if readback and words and any(w in NEGATIONS for w in words[:3]):
@@ -91,7 +69,57 @@ def hints_for_turn(pb: Playbook, user_text: str, asr_conf: float, low_conf_strea
         lines.append(f"Speech recognition confidence was low ({asr_conf:.2f}). Briefly confirm what you heard (one short question).")
     if low_conf_streak >= 2 and pb.ai_role == "agent":
         lines.append("You have failed to understand twice. Offer a WhatsApp follow-up or a human colleague ([[WHATSAPP]] / [[HANDOFF]]).")
+    if lead_after is not None:
+        lines.append(tracker.directive(lead_after))
     return "\n".join(lines)
+
+
+def _legacy_consistent(pb: Playbook, user_text: str) -> bool:
+    prev = pb.slots.get("quantity") if isinstance(pb.slots.get("quantity"), dict) else None
+    qs = extract_quantities(user_text)
+    city = match_city(user_text, [pb.context.get("city")] if pb.context.get("city") else None)
+    return bool(city) or bool(qs and prev and (same_quantity(qs[0], prev) or (not qs[0]["unit"] and abs(
+        qs[0]["value"] - (prev.get("value") or -1)) < 1e-6)))
+
+
+def _legacy_buyer_hints(pb: Playbook, user_text: str, lines: list[str]) -> None:
+    """The hints before the lead tracker (LEAD_TRACKER=off): kept as the A/B baseline."""
+    hits = [h for h in search_catalog(user_text) if h["score"] >= 80]
+    if hits:
+        lines.append(f"Catalogue match for what caller just said: {hits[0]['name']} -> ask about {', '.join(hits[0]['specs'][:2])}.")
+    qs = extract_quantities(user_text)
+    prev = pb.slots.get("quantity") if isinstance(pb.slots.get("quantity"), dict) else None
+    expected_city = pb.context.get("city")
+    city = match_city(user_text, [expected_city] if expected_city else None)
+    if city:
+        if city[1].lower() == city[0].lower() or city[1] in CITY_HI:
+            lines.append(f"Caller's city: {city[0]}. Accept it; do NOT ask the city again.")
+        else:
+            lines.append(f"Caller probably said the city {city[0]} (heard '{city[1]}'). If you asked for the city, "
+                         f"accept it and move on; do not ask again.")
+    if qs and prev and not qs[0]["unit"] and prev.get("unit") and abs(qs[0]["value"] - (prev.get("value") or -1)) < 1e-6:
+        lines.append(f"Caller repeated {qs[0]['value']:g}: matches {prev.get('value')} {prev.get('unit')} we have. "
+                     f"Treat as confirmed and move to the next question.")
+    elif qs and prev and qs[0]["unit"] and same_quantity(qs[0], prev):
+        lines.append(f"Caller confirmed {prev.get('value')} {prev.get('unit')} again. Treat as confirmed; do NOT read it "
+                     f"back again, move to the next question.")
+    elif qs:
+        q = qs[0]
+        if prev and pb.slots.get("confirmed_quantity") and q["unit"] and not same_quantity(q, prev):
+            lines.append(f"CONFLICT: caller earlier CONFIRMED {prev.get('value')} {prev.get('unit')}, but now we heard "
+                         f"{q['value']:g} {q['unit']}. Do not assume either; ask which one is correct.")
+        elif q["unit"]:
+            lines.append(f"Parsed quantity: {q['value']:g} {q['unit']}. Read it back to confirm.")
+        else:
+            lines.append(f"Heard number {q['value']:g} but NO UNIT. Ask the unit (kg / piece / meter...).")
+
+
+def commit_turn(pb: Playbook, user_text: str, last_agent: str = "") -> None:
+    """The caller's turn is final: apply it to the lead form and mirror the form into pb.slots."""
+    if pb.lead is None:
+        return
+    pb.lead = tracker.observe(pb.lead, user_text, last_agent, pb.context)
+    pb.slots = tracker.to_slots(pb.lead, pb.slots)
 
 
 _UPDATE_INSTRUCTIONS = {
@@ -113,9 +141,39 @@ long monologues (>30 s), jargon, pushing after a no, arguing, or ignoring what t
 HINT_PREFIX = "[CALL STATE - private, never read aloud]"
 
 
+# Long calls: the full history made every turn slower (first-token time grows with the prompt) and, past a point,
+# drowned the persona's instructions. Keep the last WINDOW_KEEP messages verbatim and fold everything older into a
+# short digest. The cut moves in steps of WINDOW_STEP messages, so the prompt prefix stays byte-identical between
+# steps and a provider/local prefix cache keeps hitting.
+WINDOW_START, WINDOW_KEEP, WINDOW_STEP = 36, 24, 12
+DIGEST_HEAD = "EARLIER IN THIS CALL (summary of the older turns, oldest first; the caller already said these):"
+
+
+def window_history(history: list[dict]) -> list[dict]:
+    if not history or history[0]["role"] != "system":
+        return history
+    convo = history[1:]
+    if len(convo) <= WINDOW_START:
+        return history
+    cut = ((len(convo) - WINDOW_KEEP) // WINDOW_STEP) * WINDOW_STEP
+    old, recent = convo[:cut], convo[cut:]
+    lines = []
+    for m in old:
+        if m["role"] == "system":
+            continue
+        who = "Caller" if m["role"] == "user" else "You"
+        t = " ".join(str(m["content"]).split())
+        lines.append(f"- {who}: {t[:140] + ('…' if len(t) > 140 else '')}")
+    if len(lines) > 40:                     # bounded: how the call began + the most recent older turns
+        lines = lines[:6] + ["- …"] + lines[-34:]
+    digest = DIGEST_HEAD + "\n" + "\n".join(lines)
+    return [{"role": "system", "content": history[0]["content"] + "\n\n" + digest}] + recent
+
+
 def build_messages(history: list[dict], hints: str, student: bool = False) -> list[dict]:
     """Exactly what the talker LLM sees on every turn: live calls, the gym and the fine-tuning data all
     use this one function, so the small model is trained on the same input format it will serve."""
+    history = window_history(history)
     msgs = history[:-1] + [{"role": "system", "content": hints}] + history[-1:]
     return to_student_messages(msgs) if student else msgs
 
@@ -167,6 +225,10 @@ async def update(llm: LLM, pb: Playbook, history: list[dict]) -> dict:
             continue                    # set by the persona's own [[MEETING_BOOKED]]/[[END_CALL]]: that is ground truth
         if k in slots and slots[k] not in (None, "", [], {}):
             pb.slots[k] = slots[k]
+    if pb.lead is not None:
+        # the extractor fills gaps only: what the caller's own words settled (kept by the tracker) wins
+        pb.lead = tracker.merge_extractor(pb.lead, slots)
+        pb.slots = tracker.to_slots(pb.lead, pb.slots)
     return out
 
 

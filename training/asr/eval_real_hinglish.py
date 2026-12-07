@@ -7,7 +7,7 @@ code-switched). 6 clips per speaker. Metrics:
                the worry with language=hi is that it drops or mangles the English half of Hinglish
 usage: python training/asr/eval_real_hinglish.py /path/to/shard.parquet
 """
-import asyncio, io, json, re, sys, wave
+import asyncio, json, re, sys
 from collections import defaultdict
 import httpx, jiwer
 import numpy as np

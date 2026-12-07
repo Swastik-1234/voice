@@ -19,6 +19,7 @@ cp .env.example .env          # fill SARVAM_API_KEY, DEEPGRAM_API_KEY, GROQ_API_
 ```
 Open **http://localhost:8765** in Chrome (headphones help), pick a supplier, press call, and pitch in Hindi/Hinglish.
 Or with Docker: `docker build -t asha-trainer . && docker run -p 7860:7860 --env-file .env asha-trainer`.
+Production shape (Postgres + Redis + MinIO, gateway, 2 call workers, bus consumers): `docker compose up --build`.
 
 ## Results at a glance
 
@@ -55,6 +56,7 @@ work below (SFT + DPO for an on-device model, LoRA-tuned Whisper for Hinglish qu
 | Path | What's there |
 |---|---|
 | [app/](app) | FastAPI server, call orchestrator ([app/pipeline/session.py](app/pipeline/session.py)), personas and prompts ([app/agent/](app/agent)), scorecard ([app/analysis/](app/analysis)), vendor adapters ([app/providers/](app/providers)) |
+| [app/platform/](app/platform) | Database schema, agents (versioned), event bus, call worker, session router, bus consumers, blob store, backfill |
 | [web/](web) | The console (single page, no build step) |
 | [gym/](gym) | Simulation: synthetic buyers/trainees, ASR noise channel, trainer validation |
 | [training/](training) | Data building, SFT, DPO, Whisper LoRA, turn detector, Kaggle job runner |
@@ -109,6 +111,12 @@ Browser mic (WebRTC echo cancellation) ──16 kHz PCM──► FastAPI WebSock
    Post-call: recording (stereo) · speech analytics · LLM-judge scorecard with evidence
 ```
 
+**Platform** ([docs/PLATFORM.md](docs/PLATFORM.md)): agents are versioned data (Agents page; edit, restore,
+phone numbers), and the call path is split into a gateway with a session router, stateful **call workers** with a
+fixed capacity, and an **event bus** whose consumers write the database, score and audit calls, and raise alerts,
+so the live call never waits on a database or a scorer. Locally it is one process on SQLite; `REDIS_URL` +
+`DATABASE_URL` + `ROLE=gateway|worker|consumers` split it into separate processes.
+
 Every vendor sits behind an interface ([app/providers](app/providers)). Each LLM *role* (talker, state,
 judge, gym caller) is a **fallback chain** with a circuit breaker, per-provider rate pacing and fail-fast
 timeouts. `PROFILE=offline` runs everything on-device.
@@ -123,6 +131,20 @@ timeouts. `PROFILE=offline` runs everything on-device.
 | **Confirmed-entity lock** | Gym found that a confirmed 150 → misheard 450 was silently accepted; after the fix quantity accuracy went 86.7% → **93.3%** |
 | **Near-field word gating** | Background talkers were interrupting the agent. Gating words by their audio energy relative to the caller's own level (learned at p75) dropped 6-7 background words per call in the noisy-room simulation |
 | **Hint inside the user turn for local models** | Keeps the system prefix stable, so the MLX KV prefix cache reuses ~85% of the prompt: first token 2.5 s → **0.7 s** on an M4 |
+
+## Regression harness ([harness/](harness))
+
+22 real situations (number corrections, Hindi number words, read-backs, hand-off, hang-up, abuse, off-topic, annoyed /
+confused / rushed callers, price and discount pressure, personas staying in character), several taken from bugs seen
+in live calls. Each runs through the **production call engine** (guards, repeat check, hints, tags, emotion) with
+only the mic and the voice faked, against any brain, and is checked by hard rules (no repeats, no tag leak, right
+lead captured, read-back before accepting a number, no invented prices, persona never breaks role):
+
+```bash
+.venv/bin/python -m harness.run --talker mlx:asha-student --label ours --reps 3          # our fine-tuned model (free)
+.venv/bin/python -m harness.run --talker sarvam:sarvam-105b-conversations --label sarvam  # spends Sarvam credit
+.venv/bin/python -m harness.run --label ours --baseline data/eval/<earlier>.json          # exit 1 on a regression
+```
 
 ## The simulation gym ([gym/](gym))
 
@@ -221,5 +243,10 @@ docker build -t asha-trainer . && docker run -p 7860:7860 --env-file .env -e ACC
 * The gym's buyers and ASR noise are synthetic. They are calibrated on real failures but are not real
   customers. The next step is to replay real call recordings through the post-call audit.
 * Package prices in the knowledge base are illustrative, not IndiaMART's.
-* Phone calls: an Exotel Voicebot adapter exists (`/exotel/ws`, `EXOTEL_AUTH`) and passes offline protocol tests,
-  but has not been run on a real Exotel number yet, and turn-taking has not been re-tuned for 8 kHz phone audio.
+* Phone calls: a Twilio adapter (`app/telephony/twilio.py`) and an Exotel Voicebot adapter (`/exotel/ws`) both
+  pass offline protocol tests. With `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_FROM` in `.env`, the call
+  page shows **Call my phone**: Twilio rings your number and streams the call to `/twilio/ws` (signed token, marks
+  give the exact audio played, so barge-in keeps what you heard). Twilio needs a public HTTPS host: open the console
+  through the tunnel link or set `PUBLIC_URL`. On a trial account, verify your number in the Twilio console first;
+  trial calls start with a short Twilio notice. Inbound: point the Twilio number's voice webhook at `/twilio/voice`.
+  Turn-taking has not been re-tuned for 8 kHz phone audio yet.

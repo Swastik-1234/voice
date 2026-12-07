@@ -13,117 +13,56 @@ browser: a soft pause just stops sending (only the lead already sent plays out),
 """
 from __future__ import annotations
 
-import asyncio
 import base64
-import json
-import time
 
-import numpy as np
-
-LEAD_S = 0.3            # audio sent ahead of the playhead (jitter cover vs how much plays after a soft pause)
-CHUNK_S = 0.1
+from app.telephony.line import CHUNK_S, LEAD_S, PacedLineBridge, Resampler  # noqa: F401 (re-exported)
 
 
-class Resampler:
-    """Stateful rational resampler (up/down, windowed-sinc FIR), chunk boundaries continuous (no clicks)."""
+class ExotelBridge(PacedLineBridge):
+    """Exotel Voicebot stream: JSON frames, base64 16-bit PCM at the stream's rate (8/16 kHz), "mark" echoes, "clear".
 
-    def __init__(self, src: int, dst: int):
-        from math import gcd
-        g = gcd(src, dst)
-        self.up, self.down = dst // g, src // g
-        self.passthrough = src == dst
-        if self.passthrough:
-            return
-        n = 32 * max(self.up, self.down) + 1
-        fc = 0.45 / max(self.up, self.down)                  # cutoff (cycles/sample in the upsampled domain)
-        t = np.arange(n) - (n - 1) / 2
-        self.h = (2 * fc * np.sinc(2 * fc * t) * np.kaiser(n, 8.0) * self.up).astype(np.float64)
-        self.tail = np.zeros(n - 1)
-        self.n_up = 0               # absolute index (upsampled domain) of the next upsampled input sample
-        self.next = 0               # absolute index of the next output sample
+    Exotel wants outgoing media in multiples of 320 bytes and at least 3,200 bytes, so a chunk is 100 ms at 16 kHz and
+    200 ms at 8 kHz, and the last piece of a reply is padded with silence to a whole chunk. A mark follows every chunk;
+    Exotel sends it back once the audio before it has played, which tells the session when the reply became audible
+    at the caller's ear and how much of a cut reply was heard."""
 
-    def __call__(self, pcm: bytes) -> bytes:
-        if self.passthrough or not pcm:
-            return pcm
-        x = np.frombuffer(pcm, np.int16).astype(np.float64)
-        y = np.zeros(len(x) * self.up)
-        y[:: self.up] = x
-        buf = np.concatenate([self.tail, y])
-        base = self.n_up - len(self.tail)
-        self.n_up += len(y)
-        c = np.convolve(buf, self.h)[: len(buf)]
-        idx = np.arange(self.next, self.n_up, self.down)
-        out = c[idx - base]
-        if len(idx):
-            self.next = int(idx[-1]) + self.down
-        self.tail = buf[-(len(self.h) - 1):]
-        return np.clip(np.round(out), -32768, 32767).astype(np.int16).tobytes()
-
-
-class ExotelBridge:
-    """Adapts one Exotel stream to CallSession's interface: on_audio() in, send_json()/send_audio() out."""
-
-    def __init__(self, ws, line_rate: int, stream_sid: str, agent_rate: int, session_rate: int = 16000):
-        self.ws, self.sid, self.rate = ws, stream_sid, line_rate
-        self.inbound = Resampler(line_rate, session_rate)
-        self.outbound = Resampler(agent_rate, line_rate)
-        self.buf = bytearray()
-        self.paused = False
-        self.playhead = time.monotonic()     # when everything already sent will have finished playing
+    def __init__(self, ws, line_rate: int, stream_sid: str, agent_rate: int, session_rate: int = 16000, report=None,
+                 marks: bool | None = None):
+        self.line_rate = line_rate
+        super().__init__(ws, stream_sid, agent_rate, session_rate, report)
         self.chunk = max(3200, int(line_rate * 2 * CHUNK_S) // 320 * 320)
-        self.closed = False
-        self.hangup = False          # the agent ended the call: close the stream once the goodbye has played
-        self.sent_bytes = 0
-        self._task = asyncio.create_task(self._pace())
+        # Playback marks are OFF until verified on a live Exotel call (EXOTEL_MARKS=1 turns them on): with them off the
+        # bridge sends exactly what worked on 2026-12-03 (paced media + clear). Phone calls after the change played
+        # no audible voice; this rules the marks in or out.
+        import os
+        self.marks = (os.getenv("EXOTEL_MARKS", "0") == "1") if marks is None else marks
+        self.media_sent = 0
 
-    async def _send(self, d: dict):
-        try:
-            await self.ws.send_text(json.dumps(d))
-        except Exception:
-            self.closed = True
+    @property
+    def rate(self) -> int:
+        return self.line_rate
 
-    # ---- CallSession -> phone
-    async def send_audio(self, pcm: bytes):
-        self.buf += self.outbound(pcm)
+    def _fit(self, piece: bytes) -> bytes:
+        return piece + b"\x00" * (self.chunk - len(piece)) if len(piece) < self.chunk else piece
 
-    async def send_json(self, d: dict):
-        kind = d.get("type")
-        if kind == "pause":
-            self.paused = True
-        elif kind == "resume":
-            self.paused = False
-        elif kind == "clear":
-            self.buf.clear()
-            self.paused = False
-            self.playhead = time.monotonic()
-            await self._send({"event": "clear", "stream_sid": self.sid})
-        elif kind == "agent_hangup":
-            self.hangup = True
-        # transcripts, slots, metrics: the phone has no screen (they are still saved with the call)
+    async def _send_media(self, pcm: bytes):
+        self.media_sent += 1
+        await self._send({"event": "media", "stream_sid": self.sid, "media": {"payload": base64.b64encode(pcm).decode()}})
 
-    async def _pace(self):
-        while not self.closed:
-            now = time.monotonic()
-            if not self.paused and self.buf and self.playhead - now < LEAD_S:
-                n = min(len(self.buf), self.chunk)
-                piece = bytes(self.buf[:n])
-                del self.buf[:n]
-                if len(piece) < self.chunk:                     # last piece of a reply: pad to a whole chunk
-                    piece += b"\x00" * (self.chunk - len(piece))
-                await self._send({"event": "media", "stream_sid": self.sid,
-                                  "media": {"payload": base64.b64encode(piece).decode()}})
-                self.sent_bytes += len(piece)
-                self.playhead = max(self.playhead, now) + len(piece) / 2 / self.rate
-                continue
-            await asyncio.sleep(0.02)
+    async def _send_mark(self, name: str):
+        if self.marks:
+            await self._send({"event": "mark", "stream_sid": self.sid, "mark": {"name": name}})
 
-    def drained(self) -> bool:
-        return not self.buf and time.monotonic() >= self.playhead
+    def stats(self) -> str:
+        secs = sum(self.sent_ms.values()) / 1000
+        return (f"media chunks sent {self.media_sent} ({secs:.1f} s of voice), marks {'on' if self.marks else 'off'}, "
+                f"mark echoes {self.marks_seen}, closed early {self.closed}")
 
-    # ---- phone -> CallSession
+    async def _send_clear(self):
+        await self._send({"event": "clear", "stream_sid": self.sid})
+
     def decode_media(self, msg: dict) -> bytes:
         return self.inbound(base64.b64decode(msg["media"]["payload"]))
 
-    async def close(self):
-        self.closed = True
-        self._task.cancel()
+    async def on_mark(self, msg: dict):
+        await self.on_played((msg.get("mark") or {}).get("name", ""))

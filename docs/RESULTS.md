@@ -385,3 +385,68 @@ The real data exposed what generated data hid: v3 would have waited on more than
 Silence budgets now follow real pause lengths: p_done >= 0.85 → 200 ms, >= 0.8 → 400 ms, unsure → 800 ms (real mid-
 sentence pauses p99 0.77 s), clearly unfinished → 1.1 s, holding → nudge at 2.2 s / up to 5 s. Harness: hold the floor
 5/5, messy speech 5/6, no needless waits.
+
+## 25. Real-time engine audit: barge-in, flushing, turn-taking, streaming, latency (2026-12-01)
+A senior-level pass over every real-time path, judged against the reference design for phone voice agents
+(stream every stage, flush on barge-in, keep only what was heard, semantic turn detection, ~800 ms voice-to-voice)
+and measured with a new **real-time duplex bench** (`tests/realtime/bench.py`): the production CallSession in real
+time, the trainee's REAL recorded speech through the real Silero VAD and turn detector, a Deepgram-like STT
+(interims ~0.35 s behind, Finalize flushes everything heard), an LLM/TTS with set first-token/first-audio times, and
+a browser model with network delay, a jitter buffer and pause/resume/clear. `tests/test_realtime.py` asserts on it.
+
+**Defects found and fixed** (each has a test that fails without the fix):
+
+| Found | Effect | Fix |
+|---|---|---|
+| Leaving a reply early (reply cap, a guard, a regeneration) never closed the LLM's HTTP stream | the provider kept generating (and billing) a reply nobody would hear, until garbage collection | streams are closed on every early exit (`aclosing` at each layer, `resp.close()`); real local SSE server test |
+| The TTS socket was opened before the LLM request was sent | a fresh 160-300 ms voice connect sat in front of the LLM call | LLM request first, voice taken in parallel |
+| A turn was decided on words that lacked the newest one (STT trails speech) | "…चाहिए और" was cut at "…चाहिए" depending on a few ms of timing (flaky) | re-decide on the flushed final before committing |
+| Caller paused between two sentences (0.45 s) | committed after sentence 1; the reply was cut by sentence 2; two broken turns | reopen-and-merge also once the agent has started speaking (< 1.5 s played) |
+| Undo of an early commit + the STT re-sending those words | duplicated text: "जी, पाँच सौ piece ही हैं। अब ये जी, पाँच सौ piece ही हैं…" | word-timestamp dedupe; the restored turn keeps its words |
+| Fast barge-in needed 5 scored STT words of calibration | interrupting the opening line took 1.24 s (waited for STT words) | loudness calibrated from VAD speech frames + an absolute floor before any speech: 0.33 s |
+| Audio of an interrupted reply could still be sent after "clear" | late chunks of a cut reply could play | audio generations: a new one per interruption, refused on the server, dropped by the client |
+| "What the caller heard" came from the server's send clock | history after an interruption off by ~0.3 s (more on a real network) | the client reports what it actually played (segments, RTT-corrected); exact correction after the clear |
+| Latency was measured when audio LEFT the server | understated what callers experience by ~100-150 ms | voice-to-voice measured at the caller's speaker (playout reports + ping/pong RTT); per-stage trace per turn |
+| Client started every reply 20 ms after its first chunk, no jitter buffer | stutters on a mobile/tunnel link | `web/playout.js` (Node-tested): adaptive jitter buffer; 250 ms jitter: 27 audible gaps → 7 |
+| The whole call history went to the LLM every turn | prompt grows without bound; first token slows in long calls | windowed history + digest, cut in 12-message steps so the prefix cache keeps hitting; bounded at ~9.5k chars |
+| A call whose worker died stayed "live" for ever | wrong live board, no alert | reaper: closed as `worker_lost` + critical alert; its turns were already saved |
+
+**Measured on the bench** (median of runs; 40 ms one-way network):
+
+| Promise | Result |
+|---|---|
+| caller talks over the agent → agent audio stops | **0.46 s** mid-call, **0.33-0.37 s** on the opening line (was 1.24 s) |
+| audio of the cut reply played after "clear" | **0** chunks |
+| history = what the caller heard | within **0.02-0.06 s** of audio |
+| short "हाँ" / a cough over the agent | never cuts it (a "हाँ" pauses ≤ 1.3 s, then resumes mid-word) |
+| two sentences with a natural 0.45 s pause / "…और" + 1.1 s pause | **one** caller turn |
+| reported voice-to-voice vs what the caller hears | **±1-5 ms** (old server estimate: 93 ms short) |
+| voice-to-voice at the caller's ear, Sarvam LLM 250 ms + Bulbul 340 ms | **~1,030-1,050 ms** (live calls measured 1.29 s before this pass) |
+| … with a voice whose first audio is 120 ms | **~820-840 ms**: the ~800 ms target |
+| what the pipeline itself adds on top of STT + LLM + TTS vendor times | **~155-170 ms** (commit decision, first phrase, network, jitter buffer) |
+
+Where the remaining time goes (Sarvam timings): final transcript +280 ms after the caller stops, commit +20 ms,
+LLM first token +250 ms, Bulbul first audio +340 ms, network + jitter buffer +90 ms. The gap to 800 ms is the voice
+vendor's first-audio time; everything we control is under 200 ms. Speculative LLM drafts were re-measured: 0 of 24
+reused (the end of a turn is bound by when the STT's final arrives), so they stay off.
+
+Endpoint budgets were lowered (complete-sounding 400 → 250 ms, unsure 800 → 550 ms, practice pitch 500 → 350 ms)
+because an early commit now costs nothing audible: a caller who goes on within 0.8 s reopens the same turn.
+Barge-in stays at ~0.46 s on purpose: the first-stage pause needs ~320 ms of the caller's voice so that a cough or a
+"हाँ" never pauses the agent (LiveKit's default minimum interruption is 0.5 s).
+
+## 26. From the first live call after the audit (2026-12-02): STT lag and echo
+Live call 20261202-004838 (buyer, 14 turns, browser over a tunnel): voice-to-voice at the caller's ear p50 1.49 s,
+p90 1.74 s. Stages (p50): Deepgram final 541 ms after the caller's last voice (the bench had assumed ~280), Sarvam
+first token 310 ms (p90 523), Bulbul first audio 358 ms (p90 467). The bench's STT was recalibrated to these numbers.
+
+* **Drafting on the interim** (`SPECULATE=1`, now the default): the reply starts on the interim words while the
+  final is in flight, but only once the interim's word timestamps reach the end of the speech the VAD heard (earlier
+  drafts always miss the last word), and again if words arrive while waiting for the final. Bench, live-calibrated:
+  at-ear p50 **1,308 → 1,086 ms** with Sarvam timings, **860 ms** with a 120 ms-first-audio voice; 4/4 drafts reused,
+  6-7 LLM requests for 4 turns (a discarded draft is closed at once).
+* **The agent froze on its own echo**: 5 false soft pauses (1.3 s each) in the call, with nobody speaking. The pause
+  threshold now also learns the agent's own echo while it speaks, measured like a barge-in burst (320 ms windows,
+  p90, ×1.6), and no fast pause fires before ~0.6 s of echo has been heard (STT-confirmed barge-in still works). Bench
+  with the agent's REAL voice leaking back at −12 dB: false pauses 1 → **0**; barge-in over that echo still stops the
+  agent in **0.14 s**. At −6 dB (no echo cancellation at all) at most 2 short pauses per reply remain, each resumed.
