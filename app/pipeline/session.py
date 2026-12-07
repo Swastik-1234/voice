@@ -182,6 +182,7 @@ class TurnMetrics:
     first_token_ms: float | None = None # first LLM token
     first_audio_ms: float | None = None # first reply audio sent to the client
     at_s: float | None = None           # when the caller's last voice of this turn ended (seconds into the call)
+    model: str | None = None            # which model actually produced this reply (the chain/hedge winner)
 
 
 @dataclass
@@ -486,8 +487,10 @@ class CallSession:
                 await self._maybe_barge_in()
             else:
                 self.silence_run_ms += FRAME_MS
-                if (self.in_speech and self.state == "listening" and not self._finalized_burst
+                if (self.in_speech and self.state in ("listening", "speaking") and not self._finalized_burst
                         and self.silence_run_ms >= self.tt.finalize_after_ms):
+                    # also while our reply is still playing: "सही है." said over the tail of a read-back was never
+                    # finalised and the STT held it until the caller spoke again, 7 s later (live call 2026-12-07)
                     # the caller just stopped: make the STT emit what it has NOW instead of after its own
                     # endpointing (short answers like "हां" otherwise surface ~1-1.5 s later, or never)
                     self._finalized_burst = True
@@ -533,6 +536,14 @@ class CallSession:
         """Stage 2 timeout: no confirmed words -> it was a cough/"hmm"; continue exactly where we paused."""
         now = self.now()
         if self.in_speech or now - self.paused_at < self.tt.soft_pause_resume_after_s or now - self.last_voice < self.tt.soft_pause_quiet_s:
+            return
+        seg = self.user_segments[-1] if self.user_segments else None
+        if "?" in (self.agent_text_now or "") and seg is not None and seg[1] - seg[0] >= self.tt.answer_over_question_min_s:
+            # the caller spoke while we were ASKING something: that is the answer arriving early ("lock stitch" over
+            # "…कौन सी मशीन चाहिए?"), not a cough. Stop and listen; resuming talked over the answer (live call
+            # 2026-12-07, twice). The STT words follow in ~1 s and become the turn.
+            await self._interrupt("barge_in")
+            await self._event("answered_over_question", detail=f"{seg[1] - seg[0]:.2f} s")
             return
         gap = now - self.paused_at
         self.play_end += gap
@@ -1213,6 +1224,7 @@ class CallSession:
                         first_tok = time.monotonic()
                         m.llm_ttft_ms = round((first_tok - t_commit) * 1000)
                         m.first_token_ms = round((self.now() - t_last_voice) * 1000)
+                        m.model = getattr(self.llm, "last_used", None) or getattr(self.llm, "name", None)
                     full += tok
                     buf = normalize_tags(buf + tok)
                     # don't speak tags; hold back a partial "[[" until we know

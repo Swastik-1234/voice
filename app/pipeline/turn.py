@@ -43,6 +43,34 @@ def is_probably_incomplete(text: str) -> bool:
     return False
 
 
+_NUMBER_WORDS = {"एक", "दो", "तीन", "चार", "पांच", "पाँच", "छह", "छः", "सात", "आठ", "नौ", "दस", "बीस", "तीस", "पचास", "सौ",
+                 "हज़ार", "हजार", "ek", "do", "teen", "char", "paanch", "das", "bees", "pachas", "sau", "hazaar", "hazar"}
+
+
+def short_answer(text: str, ctx: str = "") -> bool:
+    """A short reply right after a question ("2,", "मुंबई,", "lock stitch", "सही है") is a complete answer. The STT ends
+    such a reply with a comma when the speaker simply trails off; that comma is not a sign of more to come (live call
+    2026-12-07: "2," to "कितनी मशीनें चाहिए?" was held as mid-thought for 5 s, with a "हम्म, जी?" nudge)."""
+    if "?" not in (ctx or "")[-120:]:
+        return False
+    w = re.sub(r"[^\wऀ-ॿ]", " ", (text or "").lower()).split()
+    if not (0 < len(w) <= 3 and w[-1] not in _CONTINUATION_TAIL):
+        return False
+    t = (text or "").strip()
+    if t.endswith((".", "?", "।", "!")):
+        return True                                   # the STT closed the sentence: the speaker finished ("lock stitch.")
+    asks_count = re.search(r"कितन|kitn|how many|how much|क्वांटिटी|quantity", ctx or "", re.I)
+    if asks_count and all(re.fullmatch(r"[\d.,]+", x) or x in _NUMBER_WORDS for x in w):
+        return True                                   # "2," to "कितनी मशीनें चाहिए?": the number IS the answer
+    if settings.turn_model:
+        # and the trained detector, reading it WITHOUT the trailing comma, agrees it is finished ("हमें" alone is not)
+        from app.pipeline.turn_model import p_done
+        p = p_done(ctx, text.rstrip(" ,-"))
+        if p is not None and p < 0.5:
+            return False
+    return True
+
+
 def hold_state(text: str, ctx: str = "") -> str | None:
     """"request" (the caller asked for a moment), "thinking" (holding the floor mid-thought) or None (no reason to
     wait). The trained 3-state model decides; the hesitation lexicon only names WHICH kind of hold it is, and is the
@@ -54,6 +82,10 @@ def hold_state(text: str, ctx: str = "") -> str | None:
         # a sentence that ENDS on "और / लेकिन / या / क्योंकि ..." continues, whatever came before it: a complete
         # answer + "और" scored done 0.80 because the agent's quantity question pulled the model towards DONE
         return "thinking"
+    if _asks_for_time(text, hesitation):
+        return "request"
+    if short_answer(text, ctx):
+        return None                                   # a direct answer to the question just asked: no hold
     if p is None:
         return hesitation.hold_signal(text)
     if _asks_for_time(text, hesitation):
@@ -87,6 +119,10 @@ def silence_budget_ms(text: str, ctx: str = "", human_is_pitching: bool = False)
         if text.rstrip().endswith("?") and p is not None and p >= 0.85:
             return settings.endpoint_silence_question_ms     # a finished question is a clear hand-over
         return settings.endpoint_silence_pitch_ms
+    if short_answer(text, ctx):
+        # judged without the trailing comma the STT added; never the long "incomplete" wait for it
+        p2 = p_done(ctx, text.rstrip(" ,-")) if settings.turn_model else None
+        return settings.endpoint_silence_confident_ms if p2 is not None and p2 >= 0.85 else settings.endpoint_silence_ms
     if p is not None and p >= 0.85:
         return settings.endpoint_silence_confident_ms
     if p is not None and p >= 0.80:                  # v4's operating point on real speech (RESULTS §24)

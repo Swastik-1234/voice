@@ -31,6 +31,7 @@ class TurnTaking:
     soft_pause_min_speech_ms: int = 300    # stage-1 barge-in: caller voice this long over the agent -> pause
     soft_pause_level_ratio: float = 0.6    # ... and at least this loud vs the caller's own level
     soft_pause_resume_after_s: float = 1.3 # no confirming words within this -> resume (false alarm)
+    answer_over_question_min_s: float = 0.25   # caller voice this long while we ask a question = the answer: stop, don't resume
     soft_pause_quiet_s: float = 0.6        # ... and the caller has been quiet this long
     soft_pause_max_false: int = 2          # false pauses per reply before soft-pause switches off (echo)
     soft_pause_echo_ratio: float = 1.6     # ... and this much louder than the loud parts (p90) of the agent's own echo

@@ -127,7 +127,8 @@ def emit_call(rec: dict, started_at: float) -> int:
                 continue
             ta = {"turn.n": int(m.get("turn") or 0), "turn.interrupted": bool(m.get("interrupted")),
                   "turn.overlap": bool(m.get("overlap")), "turn.measured_at_ear": heard is not None,
-                  "turn.speculative": bool(m.get("speculative")), "turn.latency_ms": float(total)}
+                  "turn.speculative": bool(m.get("speculative")), "turn.latency_ms": float(total),
+                  "turn.model": str(m.get("model") or "")}
             ts = tr.start_span(f"turn {m.get('turn')}", context=ctx, start_time=_ns(t0), attributes=ta)
             tctx = trace.set_span_in_context(ts)
             for name, a, b in stages(m):
@@ -138,7 +139,7 @@ def emit_call(rec: dict, started_at: float) -> int:
             ts.end(end_time=_ns(t0 + total / 1000))
             if not m.get("overlap"):
                 _state["reply"].record(float(total), {"measured": "at_ear" if heard is not None else "sent", "channel": channel,
-                                                      "mode": rec.get("mode", "")})
+                                                      "mode": rec.get("mode", ""), "model": str(m.get("model") or "unknown")})
             n += 1
         for e in rec.get("events") or []:
             kind = COUNTED_EVENTS.get(e.get("kind"))
