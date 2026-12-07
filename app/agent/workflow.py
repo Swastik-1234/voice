@@ -72,10 +72,9 @@ SELLER_WORKFLOW = {
          "required": True, "confirm": True, "after": "pitch", "max_asks": 3},
     ],
     "steps": [{"name": "pitch", "after_fields": ["products", "lead_source", "monthly_enquiries", "pain_point"],
-               "say": "PITCH NOW, as a statement: give ONE benefit of the basic monthly plan tied to what they told you "
-                      "({products}; buyers today from {lead_source}; problem: {pain_point}). For example: \"Basic plan mein "
-                      "aapko har hafte {products} ke verified BuyLeads milenge, toh purane customers ke alawa naye buyers bhi "
-                      "aayenge.\" Two sentences at most.",
+               "say": "PITCH NOW, as a statement, using this APPROVED benefit (you may shorten it, link it to what they "
+                      "said: {products}; problem: {pain_point}; but add no other promise, number or outcome): "
+                      "\"{claim}\" Two sentences at most.",
                "done_when": ["plan", "प्लान", "buylead", "बायलीड", "subscription", "सब्सक्रिप्शन", "verified", "वेरिफाइड"]}],
     "close": {"say": "Confirm the meeting day and time in ONE sentence, thank them, and end with [[MEETING_BOOKED]].",
               "tag": "MEETING_BOOKED"},
@@ -200,6 +199,10 @@ def _done(spec: dict, st: dict, name: str) -> bool:
 def _fill(text: str, st: dict) -> str:
     """{field} placeholders in a step's instruction -> what the caller said (or a neutral word)."""
     def val(n):
+        if n == "claim":
+            from app.agent.claims import pick_claim
+            f = st["fields"]
+            return pick_claim((f.get("pain_point") or {}).get("value"), (f.get("lead_source") or {}).get("value"))["text"]
         v = (st["fields"].get(n) or {}).get("value")
         return ", ".join(v) if isinstance(v, list) else (str(v) if v not in (None, "") else "—")
     return re.sub(r"\{(\w+)\}", lambda m: val(m.group(1)), text)

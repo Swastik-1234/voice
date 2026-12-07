@@ -955,9 +955,17 @@ class CallSession:
         the enquiry). When STT garbles "ढाई हज़ार मीटर" into "Dehai haza meter", the LLM fills the gap with an
         invented value ("तो 100 मीटर, सही है?", "दिल्ली में?"), and a "yes" from a distracted caller turns that
         into a wrong lead. Returns a safe re-ask to speak instead, or None if the phrase is grounded."""
+        self.guard_kind = "guard_ungrounded"
         if self.pb.id == "seller_pitch":
             if SELLER_FORBIDDEN.search(phrase):
                 return "ये सब हम मीटिंग में आराम से सेट कर देंगे। आपके लिए कल कौन सा टाइम ठीक रहेगा?"
+            from app.agent.claims import pick_claim, unapproved_promise
+            why = unapproved_promise(phrase)
+            if why:
+                # an outcome nobody approved ("kam molbhav", "sales double", "50 leads"): say the approved claim instead
+                self.guard_kind = "guard_unapproved_claim"
+                f = (self.pb.flow or {}).get("fields") or {}
+                return pick_claim((f.get("pain_point") or {}).get("value"), (f.get("lead_source") or {}).get("value"))["text"]
             for m in re.finditer(r"(?:₹|rs\.?|रु\.?)\s*([\d,]+)|([\d,]+)\s*(?:रुपये|रुपए|rupees|rs\b|₹)", phrase, re.I):
                 v = float((m.group(1) or m.group(2)).replace(",", "") or 0)
                 if v and v not in SELLER_ALLOWED_RUPEES:
@@ -1282,7 +1290,7 @@ class CallSession:
                         pushed_first = True
                         safe = self._guard(phrase)
                         if safe:
-                            await self._event("guard_ungrounded", detail=phrase.strip()[:80])
+                            await self._event(getattr(self, "guard_kind", "guard_ungrounded"), detail=phrase.strip()[:80])
                             guarded = safe
                             break
                         phrase = spoken_hindi(phrase) if sentence_only else phrase
@@ -1323,7 +1331,7 @@ class CallSession:
             if buf and not guarded:
                 safe = self._guard(buf)
                 if safe:
-                    await self._event("guard_ungrounded", detail=buf[:80])
+                    await self._event(getattr(self, "guard_kind", "guard_ungrounded"), detail=buf[:80])
                     guarded = safe
             if guarded:
                 buf, full = guarded, (self.agent_text_now + " " + guarded).strip()
