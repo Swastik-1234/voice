@@ -306,7 +306,11 @@ $("muteBtn").innerHTML = ICON.mic;
 // Scheduling, the jitter buffer and "what has the caller actually heard" live in web/playout.js (unit-tested in
 // Node); this file only turns its decisions into Web Audio calls and reports them to the server.
 let playout = null, rttMs = null, reportTimer = 0, pingTimer = 0, reportedStart = new Set(), reportedDone = new Set();
-const sendCtl = (d) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(d)); };
+const sendCtl = (d) => {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(d));
+  else if (lkRoom && lkRoom.state === "connected")
+    lkRoom.localParticipant.publishData(new TextEncoder().encode(JSON.stringify(d)), { reliable: true, topic: "asha" }).catch(() => {});
+};
 function playPcm(buf) {
   if (!playout || !playout.accepts()) return;          // audio of a cleared generation, still in flight: drop it
   const i16 = new Int16Array(buf), f32 = new Float32Array(i16.length);
@@ -368,6 +372,7 @@ function lkWire(room, LK) {
     if (topic !== "asha") return;
     let m; try { m = JSON.parse(new TextDecoder().decode(payload)); } catch (_) { return; }
     if (m.type === "agent_ready") { if (lkWarm && lkWarm.room === room) { lkWarm.ready = true; $("transportHint").textContent = "WebRTC line ready"; } return; }
+    if (m.type === "seg_on_air") { if (lkRoom === room) onAirMark(m); return; }
     if (lkRoom === room) onEvent(m);
   });
   room.on(LK.RoomEvent.TrackSubscribed, (track) => {
@@ -375,9 +380,46 @@ function lkWire(room, LK) {
     const el = track.attach(); el.id = "lkAudio"; el.autoplay = true; document.body.appendChild(el);
     room._agentTrack = track;
     if (playCtx && playAnalyser) { try { playCtx.createMediaStreamSource(new MediaStream([track.mediaStreamTrack])).connect(playAnalyser); } catch (_) {} }
+    if (lkRoom === room) watchOnsets(track);
   });
   room.on(LK.RoomEvent.ParticipantDisconnected, (p) => { if (p.identity === "asha") { if (lkRoom === room) stopLocal(); else dropWarm(); } });
   room.on(LK.RoomEvent.Disconnected, () => { if (lkRoom === room) { document.querySelectorAll("#lkAudio").forEach(e => e.remove()); lkRoom = null; stopLocal(); } });
+}
+// ---- WebRTC: when did the caller HEAR each reply? The voice is one continuous track, so the agent marks the moment a
+// reply's first audible frame enters it ("seg_on_air"), and we report the first sound heard after that marker. The
+// marker usually arrives before the sound (data is not jitter-buffered), so a sound up to 300 ms before it also counts.
+let onsets = [], onAir = [], onsetTimer = 0;
+const ONSET_RMS = 0.01, ONSET_QUIET_MS = 150, MARK_EARLY_MS = 300, MARK_TTL_MS = 3000;
+function watchOnsets(track) {
+  clearInterval(onsetTimer); onsets = []; onAir = [];
+  if (!playCtx) return;
+  let an;
+  try { an = playCtx.createAnalyser(); an.fftSize = 256; playCtx.createMediaStreamSource(new MediaStream([track.mediaStreamTrack])).connect(an); }
+  catch (_) { return; }
+  const buf = new Float32Array(an.fftSize);
+  let loud = false, quietFrom = performance.now();
+  onsetTimer = setInterval(() => {
+    an.getFloatTimeDomainData(buf);
+    let e = 0; for (const v of buf) e += v * v;
+    const now = performance.now(), on = Math.sqrt(e / buf.length) > ONSET_RMS;
+    if (on && !loud && now - quietFrom >= ONSET_QUIET_MS) { onsets.push(now + (playCtx.outputLatency || 0) * 1000); matchOnAir(); }   // + the speaker's own delay
+    if (!on && loud) quietFrom = now;
+    loud = on;
+    if (onsets.length > 50) onsets.splice(0, onsets.length - 50);
+  }, 10);
+}
+function onAirMark(m) { onAir.push({ seg: m.seg, gen: m.gen, at: performance.now() }); matchOnAir(); }
+function matchOnAir() {
+  const now = performance.now();
+  onAir = onAir.filter(k => now - k.at < MARK_TTL_MS);
+  for (const k of [...onAir]) {
+    const heard = onsets.find(t => t >= k.at - MARK_EARLY_MS);
+    if (heard == null) continue;
+    onsets = onsets.filter(t => t > heard);
+    onAir.splice(onAir.indexOf(k), 1);
+    sendCtl({ type: "playout", seg: k.seg, gen: k.gen, played_ms: Math.max(0, Math.round(now - heard)), state: "playing",
+              audible_in_ms: Math.round(heard - now), rtt_ms: rttMs });       // played so far: audible since `heard`
+  }
 }
 function dropWarm() {
   clearTimeout(warmTimer);
@@ -416,7 +458,8 @@ async function startCallWebRTC() {
     lkWire(lkRoom, LK);
     try { await lkRoom.connect(s.url, s.token); } catch (e) { toast("Could not join the WebRTC call: " + (e.message || e), "bad"); return stopLocal(); }
   }
-  if (lkRoom._agentTrack) { try { playCtx.createMediaStreamSource(new MediaStream([lkRoom._agentTrack.mediaStreamTrack])).connect(playAnalyser); } catch (_) {} }
+  if (lkRoom._agentTrack) { try { playCtx.createMediaStreamSource(new MediaStream([lkRoom._agentTrack.mediaStreamTrack])).connect(playAnalyser); } catch (_) {} watchOnsets(lkRoom._agentTrack); }
+  clearInterval(pingTimer); pingTimer = setInterval(() => sendCtl({ type: "ping", c: performance.now() }), 2000);
   try {
     await lkRoom.localParticipant.setMicrophoneEnabled(true);
   } catch (e) {
@@ -479,7 +522,7 @@ function stopMic() { if (micStream) micStream.getTracks().forEach(t => t.stop())
 function stopLocal() {
   if (lkRoom) { const r = lkRoom; lkRoom = null; r.disconnect().catch(() => {}); document.querySelectorAll("#lkAudio").forEach(e => e.remove());
     setTimeout(prewarmWebRTC, 1500); }
-  stopMic(); clearInterval(timerId); clearInterval(reportTimer); clearInterval(pingTimer); ws = null;
+  stopMic(); clearInterval(timerId); clearInterval(reportTimer); clearInterval(pingTimer); clearInterval(onsetTimer); ws = null;
   $("callLabel").textContent = "Start call"; $("callBtn").classList.remove("danger"); $("callBtn").disabled = false;
   $("setup").classList.remove("locked"); $("muteBtn").disabled = true; setMuted(false); $("timer").classList.remove("live");
   $("partial").innerHTML = "";

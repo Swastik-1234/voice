@@ -101,23 +101,51 @@ async def webrtc_call(prewarm: bool = False) -> dict:
     room, got = rtc.Room(), []
     frame_t, ready = [], asyncio.Event()
 
+    marks, onsets, reports = [], [], []      # the console's "heard at the ear" report, done the same way (web/app.js)
+
     def on_data(p):
         try:
-            if json.loads(p.data).get("type") == "agent_ready":
-                ready.set()
+            d = json.loads(p.data)
         except Exception:
-            pass
+            return
+        if d.get("type") == "agent_ready":
+            ready.set()
+        elif d.get("type") == "seg_on_air":
+            marks.append((time.monotonic(), d))
+
+    async def report_heard():
+        while True:
+            for at, d in list(marks):
+                heard = next((t for t in onsets if t >= at - 0.3), None)
+                if heard is not None:
+                    marks.remove((at, d))
+                    now = time.monotonic()
+                    reports.append(d["seg"])
+                    await room.local_participant.publish_data(json.dumps({
+                        "type": "playout", "seg": d["seg"], "gen": d["gen"], "state": "playing",
+                        "played_ms": round((now - heard) * 1000), "audible_in_ms": round((heard - now) * 1000)}),
+                        reliable=True, topic="asha")
+            await asyncio.sleep(0.02)
     room.on("data_received", on_data)
 
     def on_track(track, pub, part):
         async def listen():
             async for ev in rtc.AudioStream(track, sample_rate=RATE, num_channels=1):
                 a = np.frombuffer(bytes(ev.frame.data), np.int16).copy()
-                frame_t.append((sum(len(g) for g in got), time.monotonic()))   # (first sample index, arrival)
+                now = time.monotonic()
+                loud = len(a) and np.sqrt(np.mean(a.astype(float) ** 2)) > 0.01 * 32768
+                if loud and (not onsets or now - quiet[0] >= 0.15) and not quiet[1]:
+                    onsets.append(now)
+                if not loud and quiet[1]:
+                    quiet[0] = now
+                quiet[1] = bool(loud)
+                frame_t.append((sum(len(g) for g in got), now))   # (first sample index, arrival)
                 got.append(a)
         asyncio.ensure_future(listen())
+    quiet = [0.0, False]                                     # (quiet since, loud now)
     room.on("track_subscribed", on_track)
     await room.connect(s["url"], s["token"])
+    reporter = asyncio.ensure_future(report_heard())
     src = rtc.AudioSource(16000, 1)
     await room.local_participant.publish_track(rtc.LocalAudioTrack.create_audio_track("mic", src),
                                                rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE))
@@ -134,6 +162,7 @@ async def webrtc_call(prewarm: bool = False) -> dict:
         await src.capture_frame(rtc.AudioFrame(silence, 16000, 1, 320))
     await room.local_participant.publish_data(json.dumps({"type": "end"}), reliable=True, topic="asha")
     await asyncio.sleep(0.3)
+    reporter.cancel()
     await room.disconnect()
     if not got:
         return {"transport": "webrtc", "error": "no audio"}
@@ -147,7 +176,8 @@ async def webrtc_call(prewarm: bool = False) -> dict:
         first_t = next((t for start, t in reversed(frame_t) if start <= want), None)
     return {"transport": "webrtc-prewarm" if prewarm else "webrtc",
             "first_audio_ms": round((first_t - t0) * 1000) if first_t is not None else None, "setup_ms": setup_ms,
-            "voice_ms": voice * 20, "stall_ms": 0, "stalls": 0, "damaged_ms": damaged * 20}
+            "voice_ms": voice * 20, "stall_ms": 0, "stalls": 0, "damaged_ms": damaged * 20,
+            "heard_reports": len(reports), "room": s.get("room")}
 
 
 async def main(transport: str, n: int):

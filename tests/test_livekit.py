@@ -87,3 +87,25 @@ def test_bridge_routes_ui_messages_and_handles_barge_in():
         assert b.hangup
         await b.close()
     asyncio.run(run())
+
+
+def test_bridge_marks_the_first_audible_frame_of_each_reply_once():
+    # WebRTC calls had no "heard at the ear" time: the browser matches this marker to the first sound it plays
+    async def run():
+        import numpy as np
+        room, src = Room(), Source()
+        b = L.LiveKitBridge(room, src, 24000)
+        voice = (np.full(4800, 4000, np.int16)).tobytes()                    # 200 ms of loud voice
+        await b.send_json({"type": "seg", "gen": 1, "seg": 7})
+        await b.send_audio(b"\x00\x00" * 2400 + voice + voice)               # 100 ms of lead-in silence first
+        await asyncio.sleep(0.35)
+        marks = [d for _, d in room.data if d["type"] == "seg_on_air"]
+        assert marks == [{"type": "seg_on_air", "seg": 7, "gen": 1}]
+        assert len(src.frames) >= 5                                          # sent after the 5 silent frames, not before
+        await b.send_json({"type": "seg", "gen": 2, "seg": 8})
+        await b.send_json({"type": "clear", "gen": 2})                        # interrupted before any audio: no marker
+        await b.send_audio(voice)
+        await asyncio.sleep(0.15)
+        assert [d["seg"] for _, d in room.data if d["type"] == "seg_on_air"] == [7]
+        await b.close()
+    asyncio.run(run())

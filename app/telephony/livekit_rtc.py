@@ -27,6 +27,7 @@ log = logging.getLogger("livekit")
 TOPIC = "asha"
 OUT_RATE = 24000                    # the agent's voice track
 FRAME_MS = 20
+ON_AIR_PEAK = 500                   # int16 peak that counts as voice (the TTS lead-in is trimmed, so this is the reply)
 QUEUE_MS = 200                      # audio queued in the SDK ahead of the network: what still plays after a pause
 AUDIO_ONLY = {"seg", "pause", "resume", "clear", "agent_hangup"}
 
@@ -56,6 +57,8 @@ class LiveKitBridge:
         self.closed = False
         self.sent_ms = 0.0
         self.frame_bytes = OUT_RATE * 2 * FRAME_MS // 1000
+        self.report = None              # the session's on_client_msg: the caller's playout reports and pings
+        self.pending_seg: dict | None = None   # a reply segment whose first audible frame has not gone out yet
         self._feeder = asyncio.create_task(self._feed())
 
     async def send_audio(self, pcm: bytes):
@@ -63,11 +66,14 @@ class LiveKitBridge:
 
     async def send_json(self, d: dict):
         kind = d.get("type")
+        if kind == "seg":
+            self.pending_seg = {"seg": d.get("seg"), "gen": d.get("gen")}
         if kind == "pause":
             self.paused = True
         elif kind == "resume":
             self.paused = False
         elif kind == "clear":
+            self.pending_seg = None
             self.buf.clear()
             self.paused = False
             try:
@@ -101,6 +107,11 @@ class LiveKitBridge:
             chunk = bytes(self.buf[:self.frame_bytes])
             del self.buf[:self.frame_bytes]
             n = len(chunk) // 2
+            if self.pending_seg and np.abs(np.frombuffer(chunk, np.int16)).max() > ON_AIR_PEAK:
+                # the reply's first audible frame enters the track now: the browser matches this marker to the
+                # first sound it hears after it and reports when the caller heard the reply (client_v2v_ms)
+                mark, self.pending_seg = self.pending_seg, None
+                asyncio.ensure_future(self.publish({"type": "seg_on_air", **mark}))
             try:
                 await self.source.capture_frame(rtc.AudioFrame(chunk, OUT_RATE, 1, n))
                 self.sent_ms += FRAME_MS
@@ -140,6 +151,7 @@ async def run_agent(worker, url: str, token: str, start: dict, caller_identity: 
     ended = asyncio.Event()            # the call is over (caller pressed End, hung up, or left)
     begin = asyncio.Event()            # prewarm: the caller pressed Start
     left = asyncio.Event()             # the caller left the room: nobody is waiting for the scorecard
+    bridge: LiveKitBridge | None = None
 
     def on_track(track, publication, participant):
         if track.kind == rtc.TrackKind.KIND_AUDIO and participant.identity == caller_identity:
@@ -158,6 +170,8 @@ async def run_agent(worker, url: str, token: str, start: dict, caller_identity: 
             ended.set()
         elif packet.topic == TOPIC and d.get("type") == "begin":
             begin.set()
+        elif packet.topic == TOPIC and d.get("type") in ("playout", "ping") and bridge and bridge.report:
+            asyncio.ensure_future(bridge.report(d))       # what the caller heard, and the round trip
 
     room.on("track_subscribed", on_track)
     room.on("data_received", on_data)
@@ -212,6 +226,7 @@ async def run_agent(worker, url: str, token: str, start: dict, caller_identity: 
     reason, rec = "user_ended", None
     try:
         await run.start()
+        bridge.report = run.session.on_client_msg
         log.info("livekit call %s in room %s", run.session.id, room.name)
         while not ended.is_set():
             try:
