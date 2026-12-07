@@ -12,6 +12,7 @@ exporters:
   prometheus:
     endpoint: 0.0.0.0:8889
     resource_to_telemetry_conversion: { enabled: true }
+    metric_expiration: 24h          # default 5m: a run with no new calls (or a finished backfill) vanished from Grafana
 service:
   pipelines:
     traces: { receivers: [otlp], processors: [batch], exporters: [otlp/tempo] }

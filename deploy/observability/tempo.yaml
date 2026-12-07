@@ -11,3 +11,11 @@ storage:
     wal: { path: /var/tempo/wal }
 compactor:
   compaction: { block_retention: 720h }
+ingester:
+  max_block_duration: 5m          # write blocks often (low traffic)
+query_frontend:
+  search:
+    # a backfill ingests calls with old timestamps; without this, time-ranged searches skip them until their block is
+    # written to storage (and the dashboard's trace list stayed empty)
+    query_ingesters_until: 720h
+    query_backend_after: 5m

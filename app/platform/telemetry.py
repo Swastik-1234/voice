@@ -41,7 +41,11 @@ def init(tracer_provider=None, meter_provider=None) -> bool:
         return False
     try:
         from opentelemetry.sdk.resources import Resource
+        import uuid
+        # service.instance.id: every process (app run, worker, backfill) is its own series, so totals from several runs
+        # add up in the dashboard instead of one run's counters overwriting another's
         res = Resource.create({"service.name": os.getenv("OTEL_SERVICE_NAME", "asha-voice"),
+                               "service.instance.id": uuid.uuid4().hex[:12],
                                "deployment.environment": os.getenv("ENVIRONMENT", "dev")})
         if tracer_provider is None:
             from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
