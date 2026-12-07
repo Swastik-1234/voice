@@ -238,7 +238,7 @@ async def index():
 async def modes(request: Request):
     from app.agent.knowledge import BASIC_MONTHLY_PLAN
     p = getattr(request.state, "principal", None)
-    return {"modes": await agents.catalogue(p.business_id if p else None), "plan": BASIC_MONTHLY_PLAN, "call_library": settings.call_library,
+    return {"livekit": livekit_enabled(), "modes": await agents.catalogue(p.business_id if p else None), "plan": BASIC_MONTHLY_PLAN, "call_library": settings.call_library,
             "providers": {"stt": settings.stt_provider, "llm": next((x for x in settings.talker.split(",")
                           if PROVIDER_STATUS.get(x) in (None, "ok", "on-device")), settings.talker.split(",")[0]),
                           "tts_effective": {"sarvam": "sarvam bulbul", "cartesia": "cartesia", "local": "kokoro (on-device)"}
@@ -273,6 +273,38 @@ async def asr_upload(sid: str, req: Request):
     with wave.open(str(REAL_DIR / f"{sid}.wav"), "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(pcm)
     return {"ok": True, "seconds": round(len(pcm) / 32000, 2)}
+
+
+def livekit_enabled() -> bool:
+    return bool(settings.livekit_url and settings.livekit_api_key and settings.livekit_api_secret)
+
+
+@app.post("/api/livekit/session")
+async def livekit_session(request: Request):
+    """A WebRTC call: a fresh LiveKit room, the agent joins it (in this process's call worker), the browser gets a
+    15-minute token for that room only. Same agents, same call engine as the WebSocket path."""
+    import secrets as _s
+
+    from app.telephony.livekit_rtc import access_token, run_agent
+    if not livekit_enabled():
+        raise HTTPException(400, "LiveKit is not configured (LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET).")
+    if LOCAL_WORKER is None:
+        raise HTTPException(501, "WebRTC calls run in the gateway's own call worker (ROLE=all) for now.")
+    p = request.state.principal
+    body = await request.json()
+    msg = await resolve_start(body)
+    if msg is None or msg.get("business_id") != p.business_id:
+        raise HTTPException(404, "That agent does not exist.")
+    if not LOCAL_WORKER.try_reserve():
+        raise HTTPException(503, "All lines are busy. Try again in a minute.")
+    room = f"call-{_s.token_hex(6)}"
+    caller = f"caller-{_s.token_hex(4)}"
+    agent_token = access_token(settings.livekit_api_key, settings.livekit_api_secret, room, "asha", "Asha", agent=True)
+    asyncio.create_task(run_agent(LOCAL_WORKER, settings.livekit_url, agent_token, msg, caller))
+    from app.platform import auth
+    await auth.audit(p, "call.webrtc", room, {"agent_id": msg.get("agent_id")})
+    return {"url": settings.livekit_public_url or settings.livekit_url, "room": room, "identity": caller,
+            "token": access_token(settings.livekit_api_key, settings.livekit_api_secret, room, caller, p.name or "caller")}
 
 
 @app.websocket("/ws")

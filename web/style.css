@@ -852,3 +852,7 @@ tr.click:hover td { background: var(--bg-sunk); }
 .integ-events label { display: grid; grid-template-columns: auto auto 1fr; gap: 8px; align-items: center; font-size: 13px; }
 .integ-events small { font-size: 12px; }
 #actionsCard:empty { display: none; }
+
+.transport { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 20px 0; font-size: 13px; }
+.transport[hidden] { display: none; }
+.transport .seg button { padding: 5px 12px; font-size: 12.5px; }

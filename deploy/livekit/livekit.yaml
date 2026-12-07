@@ -1,0 +1,9 @@
+# LiveKit server for WebRTC browser calls (deploy/livekit/compose.yml). Keys come from LIVEKIT_KEYS ("<key>: <secret>").
+port: 7880                  # signalling (WebSocket); the browser and the agent connect here
+rtc:
+  udp_port: 7882            # all media over ONE UDP port (easy to open in a firewall)
+  tcp_port: 7881            # ICE-TCP fallback for networks that block UDP
+  use_external_ip: false    # production: true (or set node_ip to the server's public IP)
+  node_ip: 127.0.0.1        # this Mac; Docker Desktop maps the ports to localhost
+logging:
+  level: info

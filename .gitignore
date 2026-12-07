@@ -47,3 +47,5 @@ data/calls_json_backup_*/
 data/gate/
 # signing key for sessions (generated when SECRET_KEY is not set)
 data/.secret_key
+# LiveKit dev keys (scripts/livekit_dev.sh)
+deploy/livekit/keys.env

@@ -19,7 +19,7 @@ def platform_env(monkeypatch, tmp_path):
     for k in ("exotel_auth", "exotel_sid", "exotel_api_key", "exotel_api_token", "exotel_flow_id", "exotel_caller_id",
               "twilio_account_sid", "twilio_auth_token", "twilio_from", "signalwire_space", "signalwire_project_id",
               "signalwire_token", "signalwire_from", "vonage_application_id", "vonage_private_key", "vonage_from",
-              "phone_provider", "public_url"):
+              "phone_provider", "public_url", "livekit_url", "livekit_api_key", "livekit_api_secret"):
         monkeypatch.setattr(settings, k, "")                    # no phone provider from the developer's .env
     asyncio.run(db.reset_engine())
     blobs.reset_blobs()

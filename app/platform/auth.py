@@ -158,7 +158,7 @@ RULES = [
     ("PUT", "/api/numbers", "admin"), ("DELETE", "/api/numbers", "admin"),
     ("POST", "/api/agents", "builder"), ("PUT", "/api/agents", "builder"),
     ("PUT", "/api/gold", "operator"), ("POST", "/api/phone/call", "operator"), ("POST", "/api/twilio/call", "operator"),
-    ("POST", "/record", "operator"), ("POST", "/api/asr-test", "operator"),
+    ("POST", "/record", "operator"), ("POST", "/api/asr-test", "operator"), ("POST", "/api/livekit", "operator"),
 ]
 
 

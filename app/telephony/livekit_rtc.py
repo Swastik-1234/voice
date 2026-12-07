@@ -1,0 +1,213 @@
+"""LiveKit (WebRTC) transport: the agent joins a LiveKit room as a participant and runs the same CallSession.
+
+Why: browser calls over our WebSocket carry raw PCM over TCP (~256 kbit/s each way; one lost packet stalls everything
+behind it). WebRTC carries Opus over UDP (~32 kbit/s) with a jitter buffer, loss concealment and the browser's echo
+cancellation, with ICE falling back to TCP (port 7881) on networks that block UDP.
+
+Room protocol
+  caller (browser)  publishes its microphone; sends {"type": "end"} on topic "asha" to hang up
+  agent  ("asha")   subscribes to the caller's audio (resampled to 16 kHz mono by the SDK), publishes its voice as an
+                    audio track, and sends the session's UI messages (transcripts, lead, events, scorecard) as JSON on
+                    topic "asha", the same messages the WebSocket client receives
+Barge-in: a soft pause stops feeding the voice track (at most QUEUE_MS already queued keeps playing); "clear" drops the
+local buffer and the SDK's queue at once.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+
+import numpy as np
+
+from app.telephony.line import Resampler
+
+log = logging.getLogger("livekit")
+TOPIC = "asha"
+OUT_RATE = 24000                    # the agent's voice track
+FRAME_MS = 20
+QUEUE_MS = 200                      # audio queued in the SDK ahead of the network: what still plays after a pause
+AUDIO_ONLY = {"seg", "pause", "resume", "clear", "agent_hangup"}
+
+
+def access_token(api_key: str, api_secret: str, room: str, identity: str, name: str = "", ttl_s: int = 900,
+                 agent: bool = False) -> str:
+    from datetime import timedelta
+
+    from livekit import api
+    grants = api.VideoGrants(room_join=True, room=room, can_publish=True, can_subscribe=True, can_publish_data=True)
+    t = (api.AccessToken(api_key, api_secret).with_identity(identity).with_name(name or identity)
+         .with_grants(grants).with_ttl(timedelta(seconds=ttl_s)))
+    if agent:
+        t = t.with_kind("agent")
+    return t.to_jwt()
+
+
+class LiveKitBridge:
+    """CallSession's send_json/send_audio over a LiveKit room (agent side)."""
+
+    def __init__(self, room, source, agent_rate: int):
+        self.room, self.source = room, source
+        self.resample = Resampler(agent_rate, OUT_RATE)
+        self.buf = bytearray()
+        self.paused = False
+        self.hangup = False
+        self.closed = False
+        self.sent_ms = 0.0
+        self.frame_bytes = OUT_RATE * 2 * FRAME_MS // 1000
+        self._feeder = asyncio.create_task(self._feed())
+
+    async def send_audio(self, pcm: bytes):
+        self.buf += self.resample(pcm)
+
+    async def send_json(self, d: dict):
+        kind = d.get("type")
+        if kind == "pause":
+            self.paused = True
+        elif kind == "resume":
+            self.paused = False
+        elif kind == "clear":
+            self.buf.clear()
+            self.paused = False
+            try:
+                self.source.clear_queue()
+            except Exception:
+                pass
+        elif kind == "agent_hangup":
+            self.hangup = True
+        if kind not in AUDIO_ONLY or kind == "agent_hangup":
+            await self.publish(d)
+
+    async def publish(self, d: dict):
+        try:
+            await self.room.local_participant.publish_data(json.dumps(d, ensure_ascii=False), reliable=True, topic=TOPIC)
+        except Exception as e:
+            log.debug("data publish failed: %s", e)
+
+    async def _feed(self):
+        """Real-time feeder: capture_frame waits while the SDK queue is full, which paces the voice."""
+        from livekit import rtc
+        silence = 0
+        while not self.closed:
+            if self.paused or len(self.buf) < self.frame_bytes:
+                if self.buf and not self.paused and silence > 3:   # the tail of a reply: pad and send it
+                    self.buf += b"\x00" * (self.frame_bytes - len(self.buf))
+                else:
+                    silence += 1
+                    await asyncio.sleep(FRAME_MS / 1000)
+                    continue
+            silence = 0
+            chunk = bytes(self.buf[:self.frame_bytes])
+            del self.buf[:self.frame_bytes]
+            n = len(chunk) // 2
+            try:
+                await self.source.capture_frame(rtc.AudioFrame(chunk, OUT_RATE, 1, n))
+                self.sent_ms += FRAME_MS
+            except Exception as e:
+                log.debug("capture failed: %s", e)
+                await asyncio.sleep(FRAME_MS / 1000)
+
+    def drained(self) -> bool:
+        return not self.buf
+
+    async def close(self):
+        self.closed = True
+        self._feeder.cancel()
+
+
+def to_pcm16(frame) -> bytes:
+    """An SDK AudioFrame (int16, mono after resampling) -> raw bytes."""
+    data = frame.data
+    return bytes(data) if not isinstance(data, np.ndarray) else data.astype(np.int16).tobytes()
+
+
+async def run_agent(worker, url: str, token: str, start: dict, caller_identity: str, max_wait_s: float = 30.0):
+    """Join the room as the agent, wait for the caller, run the call to its end. Returns the saved record or None."""
+    from livekit import rtc
+
+    from app.config import settings
+    from app.platform.worker import CallRun
+    room = rtc.Room()
+    caller_audio: asyncio.Queue = asyncio.Queue()
+    ended = asyncio.Event()            # the call is over (caller pressed End, hung up, or left)
+    left = asyncio.Event()             # the caller left the room: nobody is waiting for the scorecard
+
+    def on_track(track, publication, participant):
+        if track.kind == rtc.TrackKind.KIND_AUDIO and participant.identity == caller_identity:
+            async def pump():
+                stream = rtc.AudioStream(track, sample_rate=16000, num_channels=1)
+                async for ev in stream:
+                    caller_audio.put_nowait(to_pcm16(ev.frame))
+            asyncio.ensure_future(pump())
+
+    def on_data(packet):
+        try:
+            d = json.loads(packet.data)
+        except Exception:
+            return
+        if packet.topic == TOPIC and d.get("type") == "end":
+            ended.set()
+
+    room.on("track_subscribed", on_track)
+    room.on("data_received", on_data)
+    def on_left(p):
+        if p.identity == caller_identity:
+            left.set()
+            ended.set()
+    room.on("participant_disconnected", on_left)
+    room.on("disconnected", lambda *a: ended.set())
+    await room.connect(url, token)
+    source = rtc.AudioSource(OUT_RATE, 1, queue_size_ms=QUEUE_MS)
+    track = rtc.LocalAudioTrack.create_audio_track("asha-voice", source)
+    await room.local_participant.publish_track(
+        track, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE))
+    bridge = LiveKitBridge(room, source, settings.tts_sample_rate)
+    t0 = time.time()
+    while caller_identity not in {p.identity for p in room.remote_participants.values()}:
+        if time.time() - t0 > max_wait_s or ended.is_set():
+            log.warning("livekit: caller never joined %s", start.get("agent_id"))
+            await bridge.close()
+            await room.disconnect()
+            worker.reserved = max(0, worker.reserved - 1)
+            return None
+        await asyncio.sleep(0.1)
+    run = CallRun(worker, start, bridge.send_json, bridge.send_audio, source="live")
+    worker.reserved -= 1
+    worker.active[id(run)] = run
+    worker.calls_total += 1
+    reason, rec = "user_ended", None
+    try:
+        await run.start()
+        log.info("livekit call %s in room %s", run.session.id, room.name)
+        while not ended.is_set():
+            try:
+                pcm = await asyncio.wait_for(caller_audio.get(), 0.1)
+                await run.on_audio(pcm)
+            except asyncio.TimeoutError:
+                pass
+            if (bridge.hangup or run.session.ended) and bridge.drained():
+                await asyncio.sleep(QUEUE_MS / 1000)          # let the goodbye's last frames play
+                reason = "agent_ended"
+                break
+        if left.is_set() and reason == "user_ended":
+            reason = "disconnected"
+    except Exception:
+        log.exception("livekit call failed")
+        reason = "worker_error"
+    finally:
+        rec = await asyncio.shield(asyncio.ensure_future(run.finish(reason)))
+        worker.active.pop(id(run), None)
+        if rec:
+            await bridge.publish({"type": "call_saved", "call_id": rec["call_id"]})
+            if len(rec["transcript"]) >= 2 and reason != "disconnected":
+                from app.platform.bus import bus
+                from app.platform.worker import RESULT_WAIT_S
+                async for r in bus().results_for(rec["call_id"], RESULT_WAIT_S):     # scorecard + audit, as on the WS
+                    if r.get("type") == "done" or left.is_set():
+                        break
+                    await bridge.publish(r)
+        await bridge.close()
+        await asyncio.sleep(0.3)                              # deliver the last data packets
+        await room.disconnect()
+    return rec

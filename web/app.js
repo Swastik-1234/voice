@@ -139,6 +139,7 @@ if (/^#\/setup\//.test(location.hash)) unlock();
 fetch("/api/modes").then(r => { if (r.status === 401) { unlock(); throw new Error("locked"); } return r.json(); }).then(d => {
   modes = d.modes; plan = d.plan;
   loadMe();
+  setupTransport(!!d.livekit);
   if (!d.call_library) {          // CALL_LIBRARY=off: recordings and transcripts are never served
     document.querySelector('.nav a[data-page="library"]').remove();
     PAGES.splice(PAGES.indexOf("library"), 1); PAGES.splice(PAGES.indexOf("detail"), 1);
@@ -344,6 +345,57 @@ function pausePlayback() { if (playCtx && playCtx.state === "running") playCtx.s
 function resumePlayback() { if (playCtx && playCtx.state === "suspended") playCtx.resume(); }
 
 // ================================================================= call lifecycle
+let transport = "ws", lkRoom = null;
+function setupTransport(enabled) {
+  const box = $("transport"); if (!box) return;
+  box.hidden = !enabled;
+  if (!enabled) { transport = "ws"; return; }
+  try { transport = localStorage.getItem("transport") === "webrtc" ? "webrtc" : "ws"; } catch (_) {}
+  const paint = () => { box.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.t === transport));
+    $("transportHint").textContent = transport === "webrtc" ? "Opus over UDP · ~8× less data" : "raw audio over TCP"; };
+  box.querySelectorAll("button").forEach(b => b.onclick = () => { if (ws || lkRoom) return; transport = b.dataset.t;
+    try { localStorage.setItem("transport", transport); } catch (_) {} paint(); });
+  paint();
+}
+async function startCallWebRTC() {
+  // WebRTC through LiveKit: the server creates a room, its agent joins, we join with a 15-minute token. Same agent,
+  // same call engine; transcripts, lead and events arrive as data messages and go through onEvent like on the WebSocket.
+  if (!window.LivekitClient) { toast("WebRTC library did not load. Check your connection or use the Internet line.", "bad"); return stopLocal(); }
+  const LK = window.LivekitClient;
+  const r = await fetch("/api/livekit/session", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ mode, agent_id: scenario, vary: varyDetails() }) });
+  const s = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(s.detail || "Could not start the WebRTC call.", "bad"); return stopLocal(); }
+  lkRoom = new LK.Room({ adaptiveStream: false, dynacast: false,
+    audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+  lkRoom.on(LK.RoomEvent.DataReceived, (payload, participant, kind, topic) => {
+    if (topic !== "asha") return;
+    try { onEvent(JSON.parse(new TextDecoder().decode(payload))); } catch (_) {}
+  });
+  lkRoom.on(LK.RoomEvent.TrackSubscribed, (track) => {
+    if (track.kind !== "audio") return;
+    const el = track.attach(); el.id = "lkAudio"; el.autoplay = true; document.body.appendChild(el);
+    try { playCtx.createMediaStreamSource(new MediaStream([track.mediaStreamTrack])).connect(playAnalyser); } catch (_) {}   // orb only
+  });
+  lkRoom.on(LK.RoomEvent.ParticipantDisconnected, (p) => { if (p.identity === "asha") stopLocal(); });   // agent done (after the scorecard)
+  lkRoom.on(LK.RoomEvent.Disconnected, () => { document.querySelectorAll("#lkAudio").forEach(e => e.remove()); lkRoom = null; stopLocal(); });
+  try {
+    await lkRoom.connect(s.url, s.token);
+    await lkRoom.localParticipant.setMicrophoneEnabled(true);
+  } catch (e) {
+    const mic = e && (e.name === "NotAllowedError" || /permission|denied/i.test(e.message || ""));
+    toast(mic ? "Microphone blocked. Allow mic access for this site and try again." : "Could not join the WebRTC call: " + (e.message || e), "bad");
+    try { await lkRoom.disconnect(); } catch (_) {} return;
+  }
+  const pub = [...lkRoom.localParticipant.audioTrackPublications.values()][0];
+  if (pub && pub.track) {            // mute + the "You" level meter work on the same track the room sends
+    micStream = new MediaStream([pub.track.mediaStreamTrack]);
+    micCtx = new AudioContext();
+    micAnalyser = micCtx.createAnalyser(); micAnalyser.fftSize = 512;
+    micCtx.createMediaStreamSource(micStream).connect(micAnalyser);
+    setMuted(false);
+  }
+}
 async function startCall() {
   resetCall();
   if (playCtx) playCtx.close().catch(() => {});
@@ -357,6 +409,13 @@ async function startCall() {
   pingTimer = setInterval(() => sendCtl({ type: "ping", c: performance.now() }), 2000);
   setState("connecting", "connecting");
   $("setup").classList.add("locked"); $("muteBtn").disabled = false;
+  if (transport === "webrtc") {
+    $("callLabel").textContent = "End call"; $("callBtn").classList.add("danger");
+    callStart = Date.now(); $("timer").classList.add("live");
+    timerId = setInterval(() => $("timer").textContent = mmss((Date.now() - callStart) / 1000), 500);
+    clearInterval(reportTimer); clearInterval(pingTimer);       // WebRTC reports playback itself
+    return startCallWebRTC();
+  }
   ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
   ws.binaryType = "arraybuffer";
   ws.onopen = async () => {
@@ -373,12 +432,14 @@ async function startCall() {
 }
 function endCall() {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "end" }));
+  if (lkRoom) lkRoom.localParticipant.publishData(new TextEncoder().encode(JSON.stringify({ type: "end" })), { reliable: true, topic: "asha" }).catch(() => {});
   stopMic(); clearPlayback(); $("callBtn").disabled = true; $("muteBtn").disabled = true;
   clearInterval(timerId); $("timer").classList.remove("live");
   setState("scoring", "scoring");
 }
 function stopMic() { if (micStream) micStream.getTracks().forEach(t => t.stop()); if (micCtx) micCtx.close(); micStream = micCtx = micAnalyser = null; }
 function stopLocal() {
+  if (lkRoom) { const r = lkRoom; lkRoom = null; r.disconnect().catch(() => {}); document.querySelectorAll("#lkAudio").forEach(e => e.remove()); }
   stopMic(); clearInterval(timerId); clearInterval(reportTimer); clearInterval(pingTimer); ws = null;
   $("callLabel").textContent = "Start call"; $("callBtn").classList.remove("danger"); $("callBtn").disabled = false;
   $("setup").classList.remove("locked"); $("muteBtn").disabled = true; setMuted(false); $("timer").classList.remove("live");

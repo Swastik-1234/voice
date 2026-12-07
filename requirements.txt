@@ -18,6 +18,9 @@ pytest==9.1.1
 # observability: traces + metrics over OTLP (app/platform/telemetry.py), off unless OTEL_EXPORTER_OTLP_ENDPOINT is set
 opentelemetry-sdk==1.46.1
 opentelemetry-exporter-otlp-proto-http==1.46.1
+# WebRTC browser calls through LiveKit (app/telephony/livekit_rtc.py), off unless LIVEKIT_* is set
+livekit==1.3.0
+livekit-api==2.0.1
 # platform (app/platform): SQLite by default, Postgres + Redis in production
 sqlalchemy[asyncio]==2.0.44
 aiosqlite==0.22.1
