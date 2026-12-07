@@ -399,12 +399,15 @@ async def scoreboard(req: Request, channel: str = "all", days: int = 30, agent_i
     for c in await _rows(mode=mode, business_id=biz(req)):
         if (c.started_at or 0) < since or (agent_id and c.agent_id != agent_id):
             continue
-        if channel != "all" and (c.channel or "web") != channel:
+        if channel != "all" and channel != "webrtc" and (c.channel or "web") != channel and not (channel == "web"):
             continue
         rec, card = await _record_and_card(c)
         if rec is None:
             continue
-        per_call.append(callmetrics.call_metrics(rec, card))
+        m = callmetrics.call_metrics(rec, card)
+        if channel != "all" and m["channel"] != channel:      # web vs webrtc is known from the record, not the row
+            continue
+        per_call.append(m)
         g = await blobs().get(_gold_key(c.id))
         if g:
             scored.append(gold.score(json.loads(g), card))

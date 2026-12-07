@@ -111,8 +111,11 @@ class Tap:
 class CallRun:
     """One live call on this worker, whatever the transport (browser WebSocket or a phone line bridge)."""
 
-    def __init__(self, worker: "CallWorker", start: dict, send_json, send_audio, source: str = "live"):
-        self.worker, self.start_msg, self.source = worker, start, source
+    def __init__(self, worker: "CallWorker", start: dict, send_json, send_audio, source: str = "live",
+                 transport: str = "websocket"):
+        # transport = how the audio travels: websocket | livekit | exotel | twilio | vonage (kept on the call record,
+        # so the scoreboard and dashboards can compare lines)
+        self.worker, self.start_msg, self.source, self.transport = worker, start, source, transport
         self.client_send_json, self.send_audio = send_json, send_audio
         self.session = self.tts = self.tap = None
         self.state, self.started_at = "starting", time.time()
@@ -178,7 +181,7 @@ class CallRun:
         except Exception:
             pass
         rec, wav = s.finalize()
-        rec.update({"agent_id": self.start_msg.get("agent_id"), "agent_version": self.start_msg.get("agent_version"),
+        rec.update({"transport": self.transport, "agent_id": self.start_msg.get("agent_id"), "agent_version": self.start_msg.get("agent_version"),
                     "business_id": self.start_msg.get("business_id"), "worker_id": self.worker.id})
         rk, ak = record_key(s.id), audio_key(s.id)
         try:
@@ -334,7 +337,7 @@ class CallWorker:
                 return
             rate = int((start["start"].get("media_format") or {}).get("sample_rate") or 8000)
             bridge = ExotelBridge(ws, rate, start["stream_sid"], settings.tts_sample_rate)
-            run = CallRun(self, msg, bridge.send_json, bridge.send_audio, source="phone")
+            run = CallRun(self, msg, bridge.send_json, bridge.send_audio, source="phone", transport="exotel")
             self.reserved -= 1
             self.active[id(run)] = run
             self.calls_total += 1
@@ -394,7 +397,7 @@ class CallWorker:
                 return
             sid = start.get("streamSid") or st.get("streamSid")
             bridge = TwilioBridge(ws, sid, settings.tts_sample_rate)
-            run = CallRun(self, msg, bridge.send_json, bridge.send_audio, source="phone")
+            run = CallRun(self, msg, bridge.send_json, bridge.send_audio, source="phone", transport="twilio")
             self.reserved -= 1
             self.active[id(run)] = run
             self.calls_total += 1
@@ -452,7 +455,7 @@ class CallWorker:
                 log.warning("phone call declined (%s)", "unknown agent" if msg is None else "worker full")
                 return
             bridge = VonageBridge(ws, "vonage", settings.tts_sample_rate)
-            run = CallRun(self, msg, bridge.send_json, bridge.send_audio, source="phone")
+            run = CallRun(self, msg, bridge.send_json, bridge.send_audio, source="phone", transport="vonage")
             self.reserved -= 1
             self.active[id(run)] = run
             self.calls_total += 1

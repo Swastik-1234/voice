@@ -102,11 +102,12 @@ def emit_call(rec: dict, started_at: float) -> int:
     try:
         from opentelemetry import trace
         tr = _state["tracer"]
-        src = rec.get("source") or "live"
-        channel = "phone" if src == "phone" else "simulator" if src == "simulator" else "web"     # "live" = browser
+        from app.analysis.callmetrics import channel as _channel
+        channel = _channel(rec)                                  # phone | webrtc | web | simulator
         outcome = (rec.get("slots") or {}).get("outcome") or next(
             (e.get("reason") for e in rec.get("events") or [] if e.get("kind") == "call_ended"), "") or "ended"
-        attrs = {"call.id": rec.get("call_id", ""), "call.channel": channel, "call.mode": rec.get("mode", ""),
+        attrs = {"call.id": rec.get("call_id", ""), "call.channel": channel, "call.transport": rec.get("transport") or "",
+                 "call.mode": rec.get("mode", ""),
                  "agent.id": rec.get("agent_id") or "", "agent.version": int(rec.get("agent_version") or 0),
                  "business.id": rec.get("business_id") or "", "call.duration_s": float(rec.get("duration_s") or 0),
                  "call.outcome": str(outcome)}

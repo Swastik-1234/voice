@@ -41,8 +41,11 @@ def pct(xs: list[float], q: float) -> float | None:
 
 
 def channel(rec: dict) -> str:
+    """phone | webrtc (browser over LiveKit) | web (browser over WebSocket) | simulator."""
     s = rec.get("source") or "live"
-    return "phone" if s == "phone" else "simulator" if s == "simulator" else "web"
+    if s == "phone" or s == "simulator":
+        return s
+    return "webrtc" if rec.get("transport") == "livekit" else "web"
 
 
 def _span(segs) -> float:
@@ -76,6 +79,7 @@ def call_metrics(rec: dict, card: dict | None = None) -> dict:
     judge = ((card or {}).get("judge") or {}) if (card or {}).get("ai_role", rec.get("ai_role")) == "agent" else {}
     out = {
         "call_id": rec.get("call_id"), "created_at": rec.get("created_at"), "channel": channel(rec),
+        "transport": rec.get("transport") or ("websocket" if channel(rec) == "web" else None),
         "mode": rec.get("mode"), "agent_id": rec.get("agent_id"), "agent_version": rec.get("agent_version"),
         "duration_s": rec.get("duration_s"), "user_turns": user_turns, "reply_turns": len(turns),
         "v2v_measured": len(at_ear), "v2v": v2v,         # per-turn, for pooling across calls

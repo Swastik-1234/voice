@@ -172,7 +172,7 @@ async def run_agent(worker, url: str, token: str, start: dict, caller_identity: 
             worker.reserved = max(0, worker.reserved - 1)
             return None
         await asyncio.sleep(0.1)
-    run = CallRun(worker, start, bridge.send_json, bridge.send_audio, source="live")
+    run = CallRun(worker, start, bridge.send_json, bridge.send_audio, source="live", transport="livekit")
     worker.reserved -= 1
     worker.active[id(run)] = run
     worker.calls_total += 1
