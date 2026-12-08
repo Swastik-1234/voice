@@ -122,10 +122,18 @@ SPOKEN = [(re.compile(p), r) for p, r in [
     (r"प्राप्त", "मिल"), (r"उपलब्ध", "अवेलेबल"), (r"संपर्क", "कॉन्टैक्ट")]]
 
 
+# "10-15 piece" was read so the caller heard only "दस" and corrected it four times (call 20261208-180050): say "10 से 15"
+RANGE = re.compile(r"(?<![\d/.:-])(\d{1,4}(?:\.\d+)?)\s*[-–—]\s*(\d{1,4}(?:\.\d+)?)(?![\d/:-])")
+
+
+def _range(m):      # only a real range (the second number is larger): never a phone, ID or date written with a dash
+    return f"{m.group(1)} से {m.group(2)}" if float(m.group(2)) > float(m.group(1)) else m.group(0)
+
+
 def spoken_hindi(text: str) -> str:
     for p, r in SPOKEN:
         text = p.sub(r, text)
-    return text
+    return RANGE.sub(_range, text)
 
 
 def _strip_false_currency(text: str) -> str:
@@ -155,6 +163,8 @@ TAG_LINES = {   # what to SAY when a reply is only a hidden tag
 LATENCY_GUARD_S = 0.6     # commit -> no reply audio yet -> play an acknowledgement so the caller never hears dead air
                           # (was 1.2 s while an eager filler played before every commit; that filler now waits
                           # when a draft is running, so the guard has to catch slow replies sooner)
+REPEAT_ASKED = re.compile(r"(repeat|रिपीट|फिर से|दोबारा|एक बार और|फिरसे|बता दीजिए|बताइए ना|confirm|कन्फर्म|"
+                          r"(?<![\u0900-\u097F])ना\s*\?|^\s*(नहीं|नही|no)\b)", re.I)
 REPEAT_HINT = ("\nYou were about to repeat what you JUST said. Say something different that moves the conversation "
                "(react to what they said, or a new point), in a few words.")
 # leftovers of a hidden [[TAG]] the model split or mangled ("…बीते। ]]" was spoken in a live call): brackets never
@@ -1272,6 +1282,11 @@ class CallSession:
         "फिर से इंडियामार्ट?" six times in a row)."""
         a = _norm_text(phrase)
         if len(a) < 6:
+            return False
+        caller = next((x["content"] for x in reversed(self.history) if x["role"] == "user"), "")
+        if REPEAT_ASKED.search(caller):
+            # "repeat कर दीजिए" / "नहीं नहीं, …, Calcutta ना?": saying it again IS the answer. Blocking it regenerated the
+            # reply and doubled the model time (2.2 s turn, call 20261208-180050)
             return False
         recent = [_norm_text(x["content"]) for x in self.history if x["role"] == "assistant"][-2:]
         return any(r and fuzz.partial_ratio(a, r) >= 88 for r in recent)

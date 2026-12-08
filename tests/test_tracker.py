@@ -215,3 +215,16 @@ def test_a_rating_per_unit_is_not_the_quantity():
     assert st["quantity"]["value"] is None
     st = say(pb, "500 मीटर पर discount मिलेगा?", "कितने मीटर चाहिए?")         # "पर" = "on": still the quantity
     assert st["quantity"]["value"] == {"value": 500.0, "unit": "meter"}
+
+
+def test_live_call_180050_cities_and_timeline():
+    # call 20261208-180050: four delivery cities kept as one ("Kolkata"); "कलकत्ता" stored as the TIMELINE ("कल")
+    pb = pb_for("PVC Pipe")
+    say(pb, "नहीं, इंदौर में नहीं चाहिए.", "जी। delivery Indore में ही चाहिए?")
+    st = say(pb, "PAN India as in चाहिए कि, रांची, कलकत्ता,", "जी। delivery किस शहर में चाहिए?")
+    assert st["city"]["value"] == "Ranchi, Kolkata" and st["timeline"]["value"] is None
+    st = say(pb, "और नागपुर में भी", "जी।")                                   # "भी": one more, not a replacement
+    assert st["city"]["value"] == "Ranchi, Kolkata, Nagpur"
+    st = say(pb, "नहीं, मुझे सूरत में चाहिए", "जी।")                           # no "भी": a new answer replaces them
+    assert st["city"]["value"] == "Surat"
+    assert T.TIMELINE.search("कल तक चाहिए") and not T.TIMELINE.search("कलकत्ता में चाहिए")

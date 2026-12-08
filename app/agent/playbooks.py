@@ -45,7 +45,8 @@ SCRIPTS = {
               '(e.g. "आपका order confirm हो गया", "कितने piece चाहिए?", "delivery किस शहर में चाहिए?", "IndiaMART", '
               '"WhatsApp", "PVC pipe", "GST bill"). Never write Hindi in English letters, never write English words in '
               'Devanagari.',
-              'Numbers: write them as DIGITS with the unit ("500 kg", "2,500 meter", "2.5 kg", "20 मिनट").'),
+              'Numbers: write them as DIGITS with the unit ("500 kg", "2,500 meter", "2.5 kg", "20 मिनट"); a range as '
+              '"10 से 15 piece", never "10-15".'),
     "devanagari": ('Write EVERYTHING in Devanagari script, including English words, product names and units '
                    '(e.g. "इंडियामार्ट", "पीवीसी पाइप", "जीएसटी बिल", "व्हाट्सएप", "ऑनलाइन"). Never use Latin letters.',
                    'Numbers: write them as Hindi words in Devanagari with the unit ("पाँच सौ किलो", "ढाई हज़ार मीटर").'),

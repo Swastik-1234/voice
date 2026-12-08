@@ -67,3 +67,17 @@ def test_phone_line_uses_its_own_loudness_floors():
     web = (s.tt.soft_pause_abs_rms, s.tt.rescue_floor_rms)
     s.set_line("phone")
     assert s.source == "phone" and (s.tt.soft_pause_abs_rms, s.tt.rescue_floor_rms) == (650.0, 810.0) < web
+
+
+def test_ranges_are_spoken_as_ranges_and_asked_repeats_are_allowed():
+    # call 20261208-180050: "10-15 piece" was heard as "दस" (4 read-backs), and the cities the caller asked to hear
+    # again were blocked as a repeat (reply regenerated: a 2.2 s turn)
+    from app.pipeline.session import spoken_hindi
+    assert spoken_hindi("जी। 10-15 piece, सही?") == "जी। 10 से 15 piece, सही?"
+    assert spoken_hindi("98765-43210") == "98765-43210" and spoken_hindi("2023-24") == "2023-24"
+    s, _ = make("buyer_qualification", "PVC Pipe", FakeLLM("जी"))
+    s.history = [{"role": "assistant", "content": "जी। Nagpur, Ranchi और Calcutta। ये pipe resale के लिए?"},
+                 {"role": "user", "content": "नहीं नहीं, PAN India नहीं, नागपुर, रांची और Calcutta ना?"}]
+    assert not s._repeats_recent("जी, Nagpur, Ranchi और Calcutta।")
+    s.history[-1]["content"] = "अच्छा ठीक है"
+    assert s._repeats_recent("जी, Nagpur, Ranchi और Calcutta।")               # unasked, it is still a repeat

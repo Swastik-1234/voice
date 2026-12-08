@@ -43,8 +43,10 @@ TOPIC_WORDS = {
     "purpose": ("खुद के", "अपने इस्तेमाल", "रीसेल", "resale", "own use", "khud", "बेचने", "किस काम", "use karenge",
                 "इस्तेमाल करेंगे", "purpose"),
 }
-TIMELINE = re.compile(r"(आज|कल|परसों|हफ्ते|हफ़्ते|सप्ताह|महीने|महीना|दिन में|दिनों|अर्जेंट|तुरंत|इमीडिएट|"
-                      r"today|tomorrow|week|month|\bdays?\b|urgent|asap|immediate|turant|hafte|mahine|अगले)", re.I)
+# whole words only: "कल" (tomorrow) inside "कलकत्ता" stored "PAN India …, रांची, कलकत्ता" as the timeline (call 180050)
+TIMELINE = re.compile(r"(?<![\u0900-\u097F\w])(आज|कल|परसों|हफ्ते|हफ़्ते|सप्ताह|महीने|महीना|दिन में|दिनों|अर्जेंट|तुरंत|इमीडिएट|"
+                      r"today|tomorrow|week|weeks|month|months|days?|urgent|asap|immediate|turant|hafte|mahine|अगले)"
+                      r"(?![\u0900-\u097F\w])", re.I)
 PURPOSE = {"own_use": re.compile(r"(खुद|अपने (लिए|इस्तेमाल|यूज़|यूज)|own use|khud|apne use|factory|फैक्ट्री|कंपनी|company|"
                                  r"प्रोजेक्ट|project|साइट|site)", re.I),
            "resale": re.compile(r"(रीसेल|रिसेल|resale|resell|re-sell|बेचने|बेचना|dukaan|दुकान|shop|trading|ट्रेडिंग|डीलर|dealer|आगे बेच)", re.I)}
@@ -160,6 +162,7 @@ def _same(a: dict | None, b: dict | None) -> bool:
     return same_quantity(a, b)
 
 
+ALSO = re.compile(r"(?<![\u0900-\u097F\w])(भी|also|bhi|और भी)(?![\u0900-\u097F\w])", re.I)
 NEG = re.compile(r"^(नहीं|नही|नहि|nahi|nahin|nai|not|no|मत)$", re.I)
 TIME_UNIT = re.compile(r"^(दिन|दिनों|din|days?|हफ्ते|हफ़्ते|हफ्ता|hafte|weeks?|महीने|महीना|महीनों|mahine|months?|साल|"
                        r"saal|years?|घंटे|घंटा|ghante|hours?|मिनट|minutes?|तारीख|tarikh|date)$", re.I)
@@ -294,7 +297,12 @@ def observe(state: dict, caller_text: str, last_agent: str, ctx: dict | None = N
     if said_no:
         st["city"]["rejected"] = sorted(rejected)
     if taken:
-        st["city"] = {**st["city"], "value": taken[-1], "status": "confirmed", "src": "caller"}
+        # several cities ("नागपुर, रांची और Calcutta") are ALL the delivery cities; "Nagpur में भी" adds one
+        names = list(dict.fromkeys(taken))
+        prev = [c for c in (st["city"]["value"] or "").split(", ") if c and c not in rejected] \
+            if st["city"]["status"] == "confirmed" and ALSO.search(caller_text) else []
+        value = ", ".join(dict.fromkeys(prev + names)) if (len(names) > 1 or prev) else names[-1]
+        st["city"] = {**st["city"], "value": value, "status": "confirmed", "src": "caller"}
     elif said_no and st["city"]["value"] in said_no:
         st["city"] = {**st["city"], "value": None, "status": "empty", "src": None}   # ask the city afresh
     elif "city" in asked and yes and st["city"]["value"]:
