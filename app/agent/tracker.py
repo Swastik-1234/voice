@@ -47,6 +47,9 @@ TIMELINE = re.compile(r"(आज|कल|परसों|हफ्ते|हफ़
 PURPOSE = {"own_use": re.compile(r"(खुद|अपने (लिए|इस्तेमाल|यूज़|यूज)|own use|khud|apne use|factory|फैक्ट्री|कंपनी|company|"
                                  r"प्रोजेक्ट|project|साइट|site)", re.I),
            "resale": re.compile(r"(रीसेल|रिसेल|resale|resell|re-sell|बेचने|बेचना|dukaan|दुकान|shop|trading|ट्रेडिंग|डीलर|dealer|आगे बेच)", re.I)}
+# words that state the purpose outright; only these may overturn a confirmed purpose unasked ("मेरी company Indore में
+# है" said in passing must not)
+STRONG_PURPOSE = re.compile(r"(रीसेल|रिसेल|resale|resell|re-sell|बेचने|बेचना|आगे बेच|खुद|अपने (लिए|इस्तेमाल)|own use|khud|apne use)", re.I)
 
 
 def _words(text: str) -> list[str]:
@@ -165,8 +168,14 @@ def _words_of(text: str) -> list[str]:
     return re.findall(r"[\w\u0900-\u097F]+", text or "")
 
 
+RATE = re.compile(r"[\w\u0900-\u097F.]+(\s+(to|से|-)\s+[\w\u0900-\u097F.]+)?\s+[\w\u0900-\u097F²]+\s*(per|प्रति|/)\s*[\w\u0900-\u097F²]+",
+                  re.I)
+
+
 def _without_time_spans(text: str) -> str:
-    """ "दस दिन के अंदर" is a timeline, not ten machines (2026-12-07 live call): drop a number followed by a time unit."""
+    """Numbers that are not the order quantity: "दस दिन के अंदर" is a timeline (call 163749), and "2 to 2.5 kilogram
+    per centimeter" is a pressure rating, not 2-2.5 of anything (call 164447)."""
+    text = RATE.sub(" ", text)
     words = _words_of(text)
     drop = {i for i in range(len(words) - 1) if TIME_UNIT.match(words[i + 1]) and extract_quantities(words[i])}
     if not drop:
@@ -194,6 +203,12 @@ def named_products(text: str) -> list[str]:
 
     return [item["name"] for item in CATALOG
             if any(named(said, a) for said in variants for a in [item["name"], *item["aliases"]])]
+
+
+def _purpose_negated(text: str, end: int) -> bool:
+    """ "अपने इस्तेमाल के लिए नहीं" / "own use nahi": a negation within the next few words, before any comma or full stop."""
+    after = re.split(r"[,.।?!]", text[end:], maxsplit=1)[0]
+    return any(NEG.match(w) for w in _words_of(after)[:4])
 
 
 def _negated_after(words: list[str], i: int, span: int = 3) -> bool:
@@ -290,9 +305,16 @@ def observe(state: dict, caller_text: str, last_agent: str, ctx: dict | None = N
                                                                      and st["timeline"]["status"] == "empty"):
         st["timeline"] = {**st["timeline"], "value": caller_text.strip()[:60], "status": "confirmed", "src": "caller"}
     # the LAST mention wins: "मैं खुद के लिए रखकर क्या करूंगा? मैं resale ही करूंगा" is resale (2026-12-07 live call)
-    found = [(m.start(), kind) for kind, rx in PURPOSE.items() for m in rx.finditer(caller_text)]
-    if found and (("purpose" in asked) or st["purpose"]["status"] == "empty" or st["purpose"]["src"] == "extractor"):
-        st["purpose"] = {**st["purpose"], "value": max(found)[1], "status": "confirmed", "src": "caller"}
+    # a negated mention is not a choice: "अपने इस्तेमाल के लिए नहीं, resale के लिए" is resale
+    open_q = "purpose" in asked or st["purpose"]["status"] == "empty" or st["purpose"]["src"] == "extractor"
+    found = [(m.start(), kind) for kind, rx in PURPOSE.items() for m in rx.finditer(caller_text)
+             if not _purpose_negated(caller_text, m.end()) and (open_q or STRONG_PURPOSE.fullmatch(m.group(0)))]
+    if found:
+        kind = max(found)[1]
+        # the caller's own explicit words always win, even over a confirmed value and with no purpose question just
+        # asked: "Resell, हां resell के लिए चाहिए" mid-call was ignored and own_use kept (calls 164447, 163749)
+        if kind != st["purpose"]["value"] or st["purpose"]["status"] != "confirmed":
+            st["purpose"] = {**st["purpose"], "value": kind, "status": "confirmed", "src": "caller"}
     return st
 
 
@@ -425,6 +447,9 @@ def directive(st: dict) -> str:
     if done and action != "close":
         lines.append(f"SETTLED, do NOT ask or read back again: {', '.join(done)}.")
     lines.append("Ask at most ONE question in this reply. If the caller asked you something, answer it briefly first.")
+    if action != "close":
+        lines.append("Keep it to about 12 words: a 2-4 word acknowledgement, then the question. Do not list or repeat "
+                     "the form back to the caller (the summary comes only at the close).")
     return "\n".join(lines)
 
 

@@ -154,7 +154,7 @@ class CallRun:
         self.tts = make_tts()
         self.session = CallSession(pb, make_stt_factory(), self.tts, make_llm(), self.send_json, self.send_audio,
                                    state_llm=make_state_llm())
-        self.session.source = self.source
+        self.session.set_line(self.source)
         self.tap = Tap(self.session.id, self.session.now)
         self.tap.emit({"type": "call.started", "business_id": m.get("business_id"), "agent_id": m.get("agent_id"),
                        "agent_version": m.get("agent_version"), "mode": pb.id, "title": pb.title, "source": self.source,

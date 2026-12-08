@@ -190,3 +190,28 @@ def test_product_needs_to_be_named_not_fuzzily_resembled():
                        ("बोलने का speed थोड़ा तेज़ कीजिए.", []), ("नहीं और एक बार पूछिए.", []),
                        ("Pologated box यहां से कहां पर आ गया?", []), ("ragging hair और, चाहिए", [])]:
         assert T.named_products(text) == want, text
+
+
+def test_purpose_corrections_mid_call_and_negations():
+    # calls 20261207-164447 / 163749: own_use was confirmed, the caller corrected it unasked, and it stayed own_use
+    pb = pb_for("PVC Pipe")
+    say(pb, "अपने इस्तेमाल के", "ये अपने इस्तेमाल के लिए चाहिए या resale के लिए?")
+    assert pb.lead["purpose"]["value"] == "own_use"
+    st = say(pb, "Resell, हां resell के लिए चाहिए, note कर लीजिए उसको.", "जी, और कुछ?")
+    assert st["purpose"]["value"] == "resale" and st["purpose"]["status"] == "confirmed"
+    pb = pb_for("PVC Pipe")
+    st = say(pb, "अपने इस्तेमाल के लिए नहीं, resale के लिए", "जी, बताइए।")
+    assert st["purpose"]["value"] == "resale"
+    st = say(pb, "मेरी company Indore में है", "जी।")            # a weak cue in passing never overturns it
+    assert st["purpose"]["value"] == "resale"
+    st = say(pb, "नहीं नहीं अपने इस्तेमाल के लिए चाहिए", "जी।")
+    assert st["purpose"]["value"] == "own_use"
+
+
+def test_a_rating_per_unit_is_not_the_quantity():
+    # call 20261207-164447: "2 to 2.5 kilogram per centimeter" (the pressure class) became an order of 2-2.5
+    pb = pb_for("PVC Pipe")
+    st = say(pb, "2 to 2.5 kilogram per centimeter कीजिए उसको correct करके.", "कितनी मात्रा चाहिए, मीटर या किलो में?")
+    assert st["quantity"]["value"] is None
+    st = say(pb, "500 मीटर पर discount मिलेगा?", "कितने मीटर चाहिए?")         # "पर" = "on": still the quantity
+    assert st["quantity"]["value"] == {"value": 500.0, "unit": "meter"}

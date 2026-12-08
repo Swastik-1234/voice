@@ -59,3 +59,11 @@ def test_speed_requests_are_heard():
     from app.pipeline.session import FASTER, SLOWER
     assert FASTER.search("हां, बात कर सकते हैं but थोड़ा speed बोलिए, ठीक है?")   # live call 20261207-165551
     assert SLOWER.search("बहुत तेज़ बोल रहे हो") and not FASTER.search("तेज़ी से काम होगा क्या?")
+
+
+def test_phone_line_uses_its_own_loudness_floors():
+    # phone callers measured at ~0.54x the browser mic: the browser floors (1200 / 1500 RMS) missed quiet callers
+    s, _ = make("buyer_qualification", "PVC Pipe", FakeLLM("जी"))
+    web = (s.tt.soft_pause_abs_rms, s.tt.rescue_floor_rms)
+    s.set_line("phone")
+    assert s.source == "phone" and (s.tt.soft_pause_abs_rms, s.tt.rescue_floor_rms) == (650.0, 810.0) < web

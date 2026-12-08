@@ -80,19 +80,18 @@ def _ns(t: float) -> int:
 
 
 def stages(m: dict) -> list[tuple[str, float, float]]:
-    """(name, start_ms, end_ms) relative to the caller's last voice, for the stages this turn has timings for."""
-    out = []
-    if m.get("commit_ms") is not None:
-        out.append(("endpoint", 0.0, m["commit_ms"]))
-    if m.get("stt_final_ms") is not None:
-        out.append(("stt_final", 0.0, m["stt_final_ms"]))
-    if m.get("commit_ms") is not None and m.get("first_token_ms") is not None:
-        out.append(("llm", m["commit_ms"], m["first_token_ms"]))
-    if m.get("first_token_ms") is not None and m.get("first_audio_ms") is not None:
-        out.append(("tts", m["first_token_ms"], m["first_audio_ms"]))
-    if m.get("first_audio_ms") is not None and m.get("client_v2v_ms") is not None:
-        out.append(("line", m["first_audio_ms"], m["client_v2v_ms"]))
-    return [(n, a, b) for n, a, b in out if b >= a]
+    """(name, start_ms, end_ms) relative to the caller's last voice: back-to-back stages, the same split as the
+    scoreboard (callmetrics.turn_stages): endpoint = the silence waited, stt_final = finalize until commit."""
+    from app.analysis.callmetrics import turn_stages
+    st, out, t = turn_stages(m), [], 0.0
+    for key, name in (("endpoint", "endpoint"), ("stt", "stt_final"), ("llm", "llm"), ("tts", "tts"), ("net", "line")):
+        if st.get(key) is None:
+            if key in ("endpoint", "stt"):
+                continue                       # an untraced part of the decision: the next stage starts at commit
+            break
+        out.append((name, t, t + st[key]))
+        t += st[key]
+    return out
 
 
 def emit_call(rec: dict, started_at: float) -> int:

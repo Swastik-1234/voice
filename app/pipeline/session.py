@@ -152,7 +152,9 @@ TAG_LINES = {   # what to SAY when a reply is only a hidden tag
     ("customer", "FOLLOW_UP"): "ठीक है, बाद में फ़ोन करना।",
     ("customer", "MEETING_BOOKED"): "ठीक है, मिलते हैं।",
 }
-LATENCY_GUARD_S = 1.2     # commit -> no reply audio yet -> play an acknowledgement so the caller never hears dead air
+LATENCY_GUARD_S = 0.6     # commit -> no reply audio yet -> play an acknowledgement so the caller never hears dead air
+                          # (was 1.2 s while an eager filler played before every commit; that filler now waits
+                          # when a draft is running, so the guard has to catch slow replies sooner)
 REPEAT_HINT = ("\nYou were about to repeat what you JUST said. Say something different that moves the conversation "
                "(react to what they said, or a new point), in a few words.")
 # leftovers of a hidden [[TAG]] the model split or mangled ("…बीते। ]]" was spoken in a live call): brackets never
@@ -177,7 +179,9 @@ class TurnMetrics:
     warm_voice: bool = False        # the reply used the TTS socket opened while the caller was talking
     client_v2v_ms: float | None = None   # caller stops -> reply AUDIBLE at the caller (client playout report, RTT-corrected)
     # per-stage trace (ms after the caller's last voice): where the time of this turn went
-    stt_final_ms: float | None = None   # the STT's final transcript arrived
+    stt_final_ms: float | None = None   # the STT's final transcript arrived (0 = it was already in hand when the voice ended)
+    untranscribed_tail_ms: float | None = None   # voice after the last final that produced no words (breath, a trailing
+                                                 # syllable, noise): why stt_final_ms used to come out negative
     commit_ms: float | None = None      # the turn was committed (LLM request sent)
     first_token_ms: float | None = None # first LLM token
     first_audio_ms: float | None = None # first reply audio sent to the client
@@ -747,7 +751,13 @@ class CallSession:
         silence_ms = max(silence_ms, stable_ms - 900)
         # acknowledge NOW (before waiting for the STT to finalise): a "जी," is natural even mid-thought
         ack = TurnMetrics(turn=0)
-        await self._play_filler(ack)
+        if not self.spec:
+            # no draft yet: the reply will take a while, so a "जी," now is natural. With a draft running the reply is
+            # about to start, and a filler in front of it only delays it (the client plays them in order); the
+            # latency guard still covers a reply that turns out slow
+            await self._play_filler(ack)
+        else:
+            self.filler_played = None
         self._pending_ack_ms = ack.ack_ms
         heard = self._turn_text()
         ftr = None
@@ -781,6 +791,14 @@ class CallSession:
                 await self._event("endpoint_reconsidered", detail=f"{final_text[-40:]!r}: wait {budget2} ms")
                 return
         await self._commit_turn(silence_ms)
+
+    def set_line(self, source: str):
+        """Where the caller's audio comes from. A phone line is quieter than a browser mic: use its own loudness floors
+        until the caller's level is calibrated (a browser floor missed quiet phone callers)."""
+        self.source = source
+        if source == "phone":
+            self.tt = dataclasses.replace(self.tt, soft_pause_abs_rms=self.tt.phone_soft_pause_abs_rms,
+                                          rescue_floor_rms=self.tt.phone_rescue_floor_rms)
 
     def _persona_female(self) -> bool:
         return str(self.pb.voice_id).startswith(("pooja", "kavya", "neha", "simran", "priya", "ritu"))
@@ -912,7 +930,11 @@ class CallSession:
 
         m = TurnMetrics(turn=len(self.metrics) + 1, endpoint_ms=round(endpoint_ms), overlap=self.turn_held,
                         ftr_ms=self._pending_ftr,
-                        stt_final_ms=round((final_t - self.last_voice) * 1000) if final_t else None,
+                        # the final can arrive BEFORE the voice ends when the last bit of voice yields no words ("…हो पा" +
+                        # a trailing syllable: -732 ms in call 165551); the text was ready, so the STT cost is 0
+                        stt_final_ms=max(0, round((final_t - self.last_voice) * 1000)) if final_t else None,
+                        untranscribed_tail_ms=(round((self.last_voice - final_t) * 1000)
+                                               if final_t and final_t < self.last_voice else None),
                         commit_ms=round((self.now() - self.last_voice) * 1000), at_s=round(self.last_voice, 3))
         self.turn_held = False
         self.metrics.append(m)
@@ -1050,11 +1072,15 @@ class CallSession:
         # heard ~150 ms of silence and the turn is not a hold; when the final arrives with the same words (the usual
         # case) the commit reuses the draft and the LLM's first-token time is hidden behind the STT's. A mismatch
         # just cancels the draft (its HTTP stream is closed at once). Off for on-device models (compute).
-        if not self.speculate or self._student() or silence_ms < 150 or self.in_speech:
+        # a confident end of turn (short budget: "हां", "कुछ भी चलेगा.") commits ~200-250 ms into the pause, before the
+        # interim catches up with the speech; waiting for it missed the draft on 5 of 15 turns of call 164447. Then
+        # draft at 100 ms and accept a lagging interim: when the final adds a word, the finalize loop redrafts on it
+        confident = budget <= settings.endpoint_silence_ms
+        if not self.speculate or self._student() or silence_ms < (100 if confident else 150) or self.in_speech:
             return
         if budget >= self.tt.hold_max_ms:            # the caller is mid-thought or asked for a moment: no draft
             return
-        if self.pending_word_end < self.last_voice - 0.25:
+        if self.pending_word_end < self.last_voice - (0.6 if confident else 0.25):
             # the STT has not caught up with the end of the speech yet (interims trail by ~0.35 s): a draft now
             # would miss the last word and be thrown away, at the price of a whole prompt of input tokens
             return

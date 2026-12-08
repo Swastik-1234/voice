@@ -407,7 +407,8 @@ async def scoreboard(req: Request, channel: str = "all", days: int = 30, agent_i
     for c in await _rows(mode=mode, business_id=biz(req)):
         if (c.started_at or 0) < since or (agent_id and c.agent_id != agent_id):
             continue
-        if channel != "all" and channel != "webrtc" and (c.channel or "web") != channel and not (channel == "web"):
+        # rows know phone vs browser; web vs webrtc is only in the record (filtered below)
+        if channel not in ("all", "web", "webrtc") and (c.channel or "web") != channel:
             continue
         rec, card = await _record_and_card(c)
         if rec is None:
@@ -424,7 +425,7 @@ async def scoreboard(req: Request, channel: str = "all", days: int = 30, agent_i
     rows = [{k: v for k, v in m.items() if k not in ("v2v", "stages", "providers")} | {"gold": any(s["call_id"] == m["call_id"] for s in scored)}
             for m in per_call]
     return {"channel": channel, "days": days, **board, "gold": gs, "per_call": rows[:200],
-            "budgets": {"endpoint": 250, "stt": 250, "llm": 250, "tts": 200, "net": 100}}
+            "budgets": {"endpoint": 200, "stt": 50, "llm": 250, "tts": 200, "net": 100}}   # disjoint: they add up to 800 ms
 
 
 @router.get("/gold/{call_id}")

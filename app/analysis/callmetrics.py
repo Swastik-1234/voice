@@ -8,8 +8,9 @@ Latency definitions (ms after the caller's last voice):
   at_ear   reply audible at the caller: browser playout report, or the phone line's mark echo (RTT-corrected).
            Calls without playout reports fall back to `sent` and are flagged as estimated.
   sent     first reply audio left the server
-  stages   endpoint (turn committed), stt (final transcript), llm (commit -> first token),
-           tts (first token -> first audio sent), net (sent -> at ear)
+  stages   five DISJOINT parts of one reply that add up to its latency (the console uses the same split):
+           endpoint (silence waited before deciding), stt (finalize: decided -> committed with the final words),
+           llm (commit -> first token), tts (first token -> first audio sent: first clause + voice), net (sent -> at ear)
 """
 from __future__ import annotations
 
@@ -53,13 +54,19 @@ def _span(segs) -> float:
 
 
 def turn_stages(m: dict) -> dict:
-    """Where one turn's time went (each stage on its own, in ms; None when the trace lacks it)."""
+    """Where one turn's time went: disjoint stages that add up to the reply latency (ms; None when not traced).
+    The old split counted the STT twice (endpoint = commit_ms already contains the final transcript's wait)."""
     def d(a, b):
-        return round(m[b] - m[a]) if m.get(a) is not None and m.get(b) is not None else None
-    return {"endpoint": m.get("commit_ms"), "stt": m.get("stt_final_ms"), "llm": d("commit_ms", "first_token_ms"),
-            "tts": d("first_token_ms", "first_audio_ms"),
-            "net": (round(m["client_v2v_ms"] - m["first_audio_ms"]) if m.get("client_v2v_ms") is not None
-                    and m.get("first_audio_ms") is not None else None)}
+        return max(0, round(m[b] - m[a])) if m.get(a) is not None and m.get(b) is not None else None
+    commit = m.get("commit_ms")
+    # endpoint_ms can exceed commit_ms when the VAD kept firing on noise and the turn ended because the words stopped
+    # changing (commit_ms counts from that noise): the silence part is never more than the whole decision
+    silence = min(m["endpoint_ms"], commit) if m.get("endpoint_ms") is not None and commit is not None else commit
+    return {"endpoint": None if silence is None else max(0, round(silence)),
+            "stt": max(0, round(commit - silence)) if commit is not None and silence is not None and
+            m.get("endpoint_ms") is not None else None,
+            "llm": d("commit_ms", "first_token_ms"), "tts": d("first_token_ms", "first_audio_ms"),
+            "net": d("first_audio_ms", "client_v2v_ms")}
 
 
 def call_metrics(rec: dict, card: dict | None = None) -> dict:

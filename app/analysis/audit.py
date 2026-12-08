@@ -43,7 +43,22 @@ def _transcribe_words(audio: np.ndarray) -> list[dict]:
             for s in res.get("segments", []) for w in s.get("words", [])]
 
 
-async def _deepgram_batch_words(audio: np.ndarray) -> list[dict]:
+def _audit_params(record: dict | None = None) -> list[tuple[str, str]]:
+    """The live stream's settings (stt_deepgram.py): the same language, numerals without smart_format, and the same
+    safe keyterms. language=multi returned Hindi in TELUGU script ("ఇప్పుడు తీసుకువ్వు థర్టీ", calls 164447, 165551,
+    163749) and empty text on phone calls, flagging good calls for review."""
+    from app.agent.knowledge import keyterms
+    ctx = (record or {}).get("context") or {}
+    names = [v for v in (ctx.get("city"), (ctx.get("buyer_name") or "").replace(" ji", ""),
+                         (ctx.get("seller_name") or "").replace(" ji", ""), ctx.get("name")) if v]
+    params = [("model", settings.deepgram_model), ("language", settings.deepgram_language), ("punctuate", "true"),
+              ("smart_format", "false"), ("numerals", "true")]
+    for t in keyterms(names, product=ctx.get("product") or ctx.get("searched"))[:50]:
+        params.append(("keyterm", t))
+    return params
+
+
+async def _deepgram_batch_words(audio: np.ndarray, record: dict | None = None) -> list[dict]:
     """Cloud auditor: Deepgram in BATCH mode on the whole caller channel. Unlike the live stream it sees the full
     context at once. (Same vendor as the live STT, so less independent than a second model; the on-device
     path uses our fine-tuned Whisper instead.)"""
@@ -54,7 +69,7 @@ async def _deepgram_batch_words(audio: np.ndarray) -> list[dict]:
     with wave.open(buf, "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR)
         w.writeframes((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
-    params = [("model", "nova-3"), ("language", "multi"), ("numerals", "true"), ("punctuate", "true")]
+    params = _audit_params(record)
     async with httpx.AsyncClient(timeout=120) as c:
         r = await c.post("https://api.deepgram.com/v1/listen", params=params, content=buf.getvalue(),
                          headers={"Authorization": f"Token {settings.deepgram_api_key}", "Content-Type": "audio/wav"})
@@ -76,7 +91,7 @@ async def run(record: dict, wav_path: Path) -> dict:
     audio = await loop.run_in_executor(_EXEC, _caller_channel, wav_path)
     if settings.stt_provider == "deepgram":
         auditor = "deepgram-batch"
-        words = await _deepgram_batch_words(audio)
+        words = await _deepgram_batch_words(audio, record)
     else:
         auditor = Path(settings.whisper_local_model).name
         words = await loop.run_in_executor(_EXEC, _transcribe_words, audio)

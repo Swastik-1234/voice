@@ -741,7 +741,17 @@ function renderLead(s) {
   }).join("");
 }
 const q = (arr, p) => { if (!arr.length) return null; const s = [...arr].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
-const LAT = [["endpoint_ms", "Turn detected", "var(--you)"], ["llm_ttft_ms", "LLM first token", "var(--think)"], ["tts_ttfb_ms", "Voice first audio", "var(--accent)"]];
+// The five DISJOINT stages of one reply, the same split as the scoreboard (app/analysis/callmetrics.py turn_stages):
+// they add up to the reply latency. (The live tab used endpoint/llm_ttft/tts_ttfb and put STT finalize, first-clause
+// buffering and filler waits into "network"; the scoreboard counted the STT twice.)
+const STAGES5 = [["endpoint", "Silence wait"], ["stt", "STT finalize"], ["llm", "Model first words"], ["tts", "Clause + voice"], ["net", "Line to the ear"]];
+function stagesOf(m) {
+  const d = (a, b) => m[a] != null && m[b] != null ? Math.max(0, Math.round(m[b] - m[a])) : null;
+  const c = m.commit_ms, silence = m.endpoint_ms != null && c != null ? Math.min(m.endpoint_ms, c) : c;   // VAD on noise: endpoint_ms > commit_ms
+  return { endpoint: silence == null ? null : Math.max(0, Math.round(silence)),
+           stt: c != null && m.endpoint_ms != null ? Math.max(0, Math.round(c - silence)) : null,
+           llm: d("commit_ms", "first_token_ms"), tts: d("first_token_ms", "first_audio_ms"), net: d("first_audio_ms", "client_v2v_ms") };
+}
 let latRows = [];
 function addLatency(m) {
   // the number that matters is what the caller experiences: measured at their speaker (playout report, RTT-
@@ -749,8 +759,8 @@ function addLatency(m) {
   m.v2v = m.client_v2v_ms ?? m.voice_to_voice_ms;
   latRows.push(m);
   if (!m.overlap) latencies.push(m.v2v);
-  const total = m.v2v || 1, parts = LAT.map(([k]) => Math.max(0, m[k] || 0));
-  const other = Math.max(0, total - parts.reduce((a, b) => a + b, 0));
+  const st = stagesOf(m), total = m.v2v || 1, parts = STAGES5.map(([k]) => st[k] || 0);
+  const other = Math.max(0, total - parts.reduce((a, b) => a + b, 0));          // not traced on this turn
   const p50 = q(latencies, 0.5), p90 = q(latencies, 0.9);
   const ms = (v) => v == null ? "–" : v >= 1000 ? `${(v / 1000).toFixed(2)}<small>s</small>` : `${Math.round(v)}<small>ms</small>`;
   const rows = latRows.slice(-24), maxV = Math.max(1500, ...rows.map(r => r.v2v || 0));
@@ -760,13 +770,13 @@ function addLatency(m) {
   const p50y = p50 ? 64 - (p50 / maxV) * 60 : null;
   $("latency").innerHTML = `<div class="lat-hero"><div><span>Last turn${m.client_v2v_ms != null ? " · at your ear" : ""}</span><b>${ms(m.v2v)}</b></div><div><span>p50</span><b>${ms(p50)}</b></div><div><span>p90</span><b>${ms(p90)}</b></div></div>
     <div class="h3" style="margin-bottom:0">Where the last turn's time went</div>
-    <div class="stack">${LAT.map(([, , c], i) => `<i style="width:${parts[i] / total * 100}%;background:${c}"></i>`).join("")}<i style="width:${other / total * 100}%;background:var(--line-2)"></i></div>
-    <div class="legend">${LAT.map(([, l, c], i) => `<div><i style="background:${c}"></i>${l}<b>${Math.round(parts[i])} ms</b></div>`).join("")}
-      <div><i style="background:var(--line-2)"></i>Network, jitter buffer &amp; playback<b>${Math.round(other)} ms</b></div>
+    <div class="stack">${STAGES5.map((_, i) => `<i style="width:${parts[i] / total * 100}%;background:var(--s${i + 1})"></i>`).join("")}<i style="width:${other / total * 100}%;background:var(--line-2)"></i></div>
+    <div class="legend">${STAGES5.map(([k, l], i) => `<div><i style="background:var(--s${i + 1})"></i>${l}<b>${st[k] == null ? "–" : Math.round(parts[i]) + " ms"}</b></div>`).join("")}
+      ${other >= 1 ? `<div><i style="background:var(--line-2)"></i>Not traced<b>${Math.round(other)} ms</b></div>` : ""}
       ${m.ack_ms ? `<div><i style="background:transparent;border:1.5px solid var(--good)"></i>Acknowledged ("जी…") at<b>${Math.round(m.ack_ms)} ms</b></div>` : ""}</div>
-    <div class="spark"><div class="h3" style="margin-bottom:8px">Every turn</div><svg viewBox="0 0 100 64" preserveAspectRatio="none">${spark}
+    <div class="spark"><div class="h3" style="margin-bottom:8px;display:flex;justify-content:space-between">Every turn<span class="mono muted" style="font-size:10.5px">max ${(maxV / 1000).toFixed(1)} s</span></div><svg viewBox="0 0 100 64" preserveAspectRatio="none">${spark}
       ${p50y ? `<line x1="0" x2="100" y1="${p50y}" y2="${p50y}" stroke="var(--muted)" stroke-dasharray="1.5 1.5" stroke-width=".4" vector-effect="non-scaling-stroke"/>` : ""}</svg>
-      <div class="cap"><span>turn 1</span><span>dashed = p50 · amber &gt; 1 s</span><span>turn ${m.turn}</span></div></div>`;
+      <div class="cap"><span>turn 1</span><span>dashed = p50 · amber &gt; 1 s · grey = overlap (excluded)</span><span>turn ${m.turn}</span></div></div>`;
   $("latSummary").textContent = p50 ? `p50 ${p50} ms` : "";
   bindTips($("latency"));
 }
@@ -892,7 +902,7 @@ async function showDetail(id) {
   if (!d) { $("page-detail").innerHTML = `<a class="back" href="#/library">${ICON.back}Call library</a><div class="empty-state"><b>Call not found</b></div>`; return; }
   const c = d.call, card = d.scorecard, trainer = c.mode === "trainer";
   const who = (c.context || {}).name || (c.context || {}).buyer_name || (c.context || {}).seller_name || "Asha";
-  const tr = c.transcript.map(t => `<div class="msg ${t.role}${t.interrupted ? " interrupted" : ""}"><span class="who">${t.role === "user" ? (trainer ? "Trainee" : "Caller") : esc(trainer ? who.split(" ")[0] + " · AI" : "Asha · AI")}<span class="ts">${mmss(t.t_start)}</span>${t.interrupted ? '<span class="tag">· cut off</span>' : ""}</span><div class="bub">${esc(t.text)}</div></div>`).join("");
+  const tr = c.transcript.map(t => `<div class="msg ${t.role}${t.interrupted ? " interrupted" : ""}" data-t="${+t.t_start || 0}" data-e="${+t.t_end || +t.t_start || 0}" title="Play from here"><span class="who">${t.role === "user" ? (trainer ? "Trainee" : "Caller") : esc(trainer ? who.split(" ")[0] + " · AI" : "Asha · AI")}<span class="ts">${mmss(t.t_start)}</span>${t.interrupted ? '<span class="tag">· cut off</span>' : ""}</span><div class="bub">${esc(t.text)}</div></div>`).join("");
   const leadHtml = (FIELDS[c.mode] || []).map(([k, l]) => { const v = fmtVal((c.slots || {})[k]);
     return `<div class="field"><span class="k">${l}</span><span class="v ${v ? "" : "none"}">${esc(v || "—")}</span><span></span></div>`; }).join("");
   const lat = (c.metrics || []).filter(m => m.voice_to_voice_ms && !m.overlap).map(m => m.voice_to_voice_ms);
@@ -903,17 +913,24 @@ async function showDetail(id) {
     <div class="card pad timeline-card"><div class="h3">Recording<span class="wave-legend"><span><i class="sw caller"></i>Caller</span><span><i class="sw agent"></i>Agent</span></span></div>
       <div class="wave-wrap"><canvas id="wave" aria-label="Waveform of the call: caller on top, agent below; click to play from there"></canvas></div>
       <audio id="detailAudio" controls preload="none" src="/api/calls/${esc(c.call_id)}/audio"></audio>
+      <div class="play-ctl"><div class="seg sm" id="detailLane" aria-label="Listen to"><button data-v="both" class="on">Stereo</button><button data-v="caller">Caller</button><button data-v="agent">Agent</button></div>
+        <div class="seg sm" id="detailRate" aria-label="Speed"><button data-v="1" class="on">1×</button><button data-v="1.25">1.25×</button><button data-v="1.5">1.5×</button></div>
+        <span class="wave-marks"><span><i class="mk barge"></i>barge-in</span><span><i class="mk pause"></i>soft pause</span><span><i class="mk early"></i>replied too early</span><span><i class="mk fallback"></i>model fallback</span></span></div>
       <div class="h3" style="margin-top:18px">Reply latency per turn<span class="mono">caller stops → reply heard</span></div>${latencyTimelineHTML(c.metrics)}</div>
     <div class="detail-grid"><div class="card stage-card">
       <div class="dtranscript">${tr}</div></div>
       <div class="rail">${leadHtml ? `<div class="card pad"><div class="h3">Captured lead</div>${leadHtml}</div>` : ""}<div class="card pad" id="actionsCard"></div>${card && card.audit ? auditHTML(card.audit) : ""}
-        ${(c.events || []).length ? `<div class="card pad"><div class="h3">Events<span class="mono" style="text-transform:none;letter-spacing:0">${c.events.length}</span></div><ul class="timeline">${c.events.slice(0, 40).map(e => { const [l, dot] = EVENTS[e.kind] || [human(e.kind), ""];
-          return `<li><span class="t">${(+e.t).toFixed(1)}s</span><i class="d ${dot}"></i><span class="e">${esc(l)}${e.detail ? `<small>${esc(String(e.detail).slice(0, 120))}</small>` : ""}</span></li>`; }).join("")}</ul></div>` : ""}</div></div>
+        ${(c.events || []).length ? `<div class="card pad" id="evCard"><div class="h3">Events<span class="mono" style="text-transform:none;letter-spacing:0">${c.events.length}</span></div>
+          <div class="seg sm" id="evFilter" aria-label="Event type">${Object.keys(EVENT_GROUPS).map((g, i) => `<button data-v="${g}" class="${i ? "" : "on"}">${g}</button>`).join("")}</div>
+          <ul class="timeline" id="evList">${c.events.map((e, i) => { const [l, dot] = EVENTS[e.kind] || [human(e.kind), ""];
+          return `<li data-kind="${esc(e.kind)}" data-t="${+e.t || 0}" class="${i >= EVENTS_SHOWN ? "more hidden" : ""}"><span class="t">${(+e.t).toFixed(1)}s</span><i class="d ${dot}"></i><span class="e">${esc(l)}${e.detail ? `<small>${esc(String(e.detail).slice(0, 120))}</small>` : ""}</span></li>`; }).join("")}</ul>
+          ${c.events.length > EVENTS_SHOWN ? `<button class="btn sm" type="button" id="evAll">Show all ${c.events.length}</button>` : ""}</div>` : ""}</div></div>
     <div class="card pad" id="goldCard" style="margin-top:14px"></div>
     <div class="score-wrap">${card ? scorecardHTML(card) : '<div class="card pad muted">No scorecard for this call.</div>'}</div>`;
   animateRing($("page-detail"));
   bindTips($("page-detail"));
-  drawWaveform(c.call_id, $("detailAudio"));
+  drawWaveform(c.call_id, $("detailAudio"), c.events || []);
+  wireDetail($("detailAudio"));
   actionsCard(c.call_id);
   goldCard(c.call_id, c);
 }
@@ -1069,7 +1086,7 @@ async function actionsCard(id) {
 }
 // ================================================================= overview (live wall + today vs targets)
 let ovTimer = null;
-const STAGE_NAMES = { endpoint: "End of turn decided", stt: "Final transcript", llm: "Model first words", tts: "Voice first audio", net: "Line to the ear" };
+const STAGE_NAMES = Object.fromEntries(STAGES5);
 function stageBars(el, st, bud) {
   const top = Math.max(1, ...Object.keys(STAGE_NAMES).map(k => Math.max((st[k] || {}).p50 || 0, bud[k] || 0))) * 1.15;
   el.innerHTML = Object.keys(STAGE_NAMES).map(k => { const s = st[k] || {}, p = s.p50, over = p != null && p > bud[k];
@@ -1120,12 +1137,9 @@ async function refreshOverview(full) {
 }
 
 // ================================================================= call timeline: waveform + per-turn latency
-const LAT_STAGES = [["decide", "End of turn"], ["model", "Model"], ["voice", "Voice"], ["line", "Line"]];
+const LAT_STAGES = STAGES5;
 function turnSegments(m) {
-  const seg = { decide: m.commit_ms, model: m.first_token_ms != null && m.commit_ms != null ? m.first_token_ms - m.commit_ms : null,
-                voice: m.first_audio_ms != null && m.first_token_ms != null ? m.first_audio_ms - m.first_token_ms : null,
-                line: m.client_v2v_ms != null && m.first_audio_ms != null ? m.client_v2v_ms - m.first_audio_ms : null };
-  for (const k in seg) if (seg[k] != null) seg[k] = Math.max(0, Math.round(seg[k]));
+  const seg = stagesOf(m);
   const total = m.client_v2v_ms ?? m.first_audio_ms ?? m.voice_to_voice_ms;
   return { seg, total, heard: m.client_v2v_ms != null };
 }
@@ -1143,30 +1157,104 @@ function latencyTimelineHTML(metrics) {
     <div class="lat-foot"><button class="btn sm" type="button" onclick="this.closest('.card').querySelectorAll('.lat-rows,.lat-table').forEach(e=>e.classList.toggle('hidden'));this.textContent=this.textContent.includes('table')?'Show as bars':'Show as table'">Show as table</button>
       <span class="muted">* heard time unknown (no playback report): the time audio left the server</span></div>`;
 }
-async function drawWaveform(id, audio) {
+// what the waveform marks, and the event filter's groups
+const WAVE_MARKS = { barge_in: "barge", soft_pause: "pause", premature_endpoint: "early", llm_fallback: "fallback" };
+const EVENT_GROUPS = { All: null, "Turn-taking": /^(barge_in|soft_pause|resumed|premature_endpoint|answered_over_question|hold_floor|endpoint_reconsidered|speech_rate)$/,
+                       Model: /^(llm_fallback|latency_guard|guard_|repeat_regenerated|caller_emotion)/, Other: "other" };
+const EVENTS_SHOWN = 40;
+async function drawWaveform(id, audio, events = []) {
   const cv = $("wave"); if (!cv) return;
   let buf;
   try {
     const ab = await fetch(`/api/calls/${id}/audio`).then(r => r.ok ? r.arrayBuffer() : Promise.reject());
     buf = await new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(2, 1, 16000).decodeAudioData(ab);
   } catch (_) { cv.closest(".wave-wrap").innerHTML = '<div class="panel-empty">Recording not available.</div>'; return; }
-  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
-  cv.width = W * dpr; cv.height = H * dpr;
-  const ctx = cv.getContext("2d"); ctx.scale(dpr, dpr);
   const css = getComputedStyle(cv), lanes = [["--wave-caller", 0], ["--wave-agent", 1]];
-  const peaks = lanes.map(([, ch]) => { const d = buf.getChannelData(Math.min(ch, buf.numberOfChannels - 1)), step = Math.max(1, Math.floor(d.length / W)), out = new Float32Array(W);
-    for (let x = 0; x < W; x++) { let m = 0; for (let i = x * step, e = Math.min(d.length, i + step); i < e; i++) { const a = Math.abs(d[i]); if (a > m) m = a; } out[x] = m; } return out; });
-  const norm = Math.max(0.05, ...peaks.map(p => Math.max(...p)));
+  let W = 0, H = 0, ctx, peaks, norms;
+  function measure() {
+    const dpr = window.devicePixelRatio || 1;
+    W = cv.clientWidth; H = cv.clientHeight; if (!W || !H) return false;
+    cv.width = W * dpr; cv.height = H * dpr; ctx = cv.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    peaks = lanes.map(([, ch]) => { const d = buf.getChannelData(Math.min(ch, buf.numberOfChannels - 1)), step = Math.max(1, Math.floor(d.length / W)), out = new Float32Array(W);
+      for (let x = 0; x < W; x++) { let m = 0; for (let i = x * step, e = Math.min(d.length, i + step); i < e; i++) { const a = Math.abs(d[i]); if (a > m) m = a; } out[x] = m; } return out; });
+    // each lane on its own scale (its 99th-percentile peak, above a noise floor): the agent's TTS and a single mic spike
+    // used to set one shared scale that flattened a quiet caller
+    norms = peaks.map(p => { const v = [...p].sort((a, b) => a - b); return Math.max(0.02, v[Math.floor(v.length * 0.99)] || 0); });
+    return true;
+  }
+  const marks = events.filter(e => WAVE_MARKS[e.kind] && e.t != null);
   function paint(t) {
+    if (!ctx) return;
     ctx.clearRect(0, 0, W, H);
     const lh = (H - 6) / 2;
     lanes.forEach(([v], li) => { ctx.fillStyle = css.getPropertyValue(v).trim(); const mid = 3 + lh * li + lh / 2;
-      for (let x = 0; x < W; x += 2) { const h = Math.max(1, peaks[li][x] / norm * (lh / 2 - 1)); ctx.fillRect(x, mid - h, 1.5, h * 2); } });
+      for (let x = 0; x < W; x += 2) {          // one bar per 2 px: the louder of the two peak buckets it covers
+        const p = Math.max(peaks[li][x], x + 1 < W ? peaks[li][x + 1] : 0);
+        const h = Math.max(1, Math.min(1, p / norms[li]) * (lh / 2 - 1)); ctx.fillRect(x, mid - h, 1.5, h * 2); } });
+    for (const e of marks) {
+      ctx.fillStyle = css.getPropertyValue(`--mk-${WAVE_MARKS[e.kind]}`).trim() || "#888";
+      ctx.fillRect(Math.round(e.t / buf.duration * W), 0, 1, H);
+    }
     if (t != null) { ctx.fillStyle = css.getPropertyValue("--ink").trim(); ctx.fillRect(Math.round(t / buf.duration * W), 0, 2, H); }
   }
-  paint(0);
-  audio.addEventListener("timeupdate", () => paint(audio.currentTime));
+  if (measure()) paint(0);
+  let raf = 0;
+  const loop = () => { paint(audio.currentTime); raf = audio.paused ? 0 : requestAnimationFrame(loop); };
+  audio.addEventListener("play", () => { if (!raf) raf = requestAnimationFrame(loop); });
+  audio.addEventListener("seeked", () => paint(audio.currentTime));
+  audio.addEventListener("pause", () => paint(audio.currentTime));
+  if (window.ResizeObserver) {
+    let last = W;
+    new ResizeObserver(() => { if (cv.clientWidth && cv.clientWidth !== last) { last = cv.clientWidth; if (measure()) paint(audio.currentTime); } }).observe(cv);
+  }
   cv.onclick = (e) => { const r = cv.getBoundingClientRect(); audio.currentTime = (e.clientX - r.left) / r.width * buf.duration; audio.play().catch(() => {}); };
+}
+// call detail: transcript click-to-seek + the line being played, lane and speed controls, event filter
+function wireDetail(audio) {
+  const msgs = [...document.querySelectorAll("#page-detail .dtranscript .msg[data-t]")];
+  msgs.forEach(m => m.onclick = () => { audio.currentTime = +m.dataset.t; audio.play().catch(() => {}); });
+  let active = null;
+  audio.addEventListener("timeupdate", () => {
+    const t = audio.currentTime;
+    const cur = msgs.filter(m => +m.dataset.t <= t + 0.05).pop() || null;
+    if (cur === active) return;
+    if (active) active.classList.remove("playing");
+    active = cur;
+    if (cur && !audio.paused) { cur.classList.add("playing"); cur.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
+  });
+  let graph = null;
+  function lane(v) {                        // Stereo, or one side on both ears (Web Audio split of the stereo recording)
+    if (!graph) {
+      try {
+        const ac = new AudioContext(), src = ac.createMediaElementSource(audio), split = ac.createChannelSplitter(2), merge = ac.createChannelMerger(2);
+        const g = [0, 1, 2, 3].map(() => ac.createGain());                   // caller->L, caller->R, agent->L, agent->R
+        src.connect(split);
+        split.connect(g[0], 0); split.connect(g[1], 0); split.connect(g[2], 1); split.connect(g[3], 1);
+        g[0].connect(merge, 0, 0); g[1].connect(merge, 0, 1); g[2].connect(merge, 0, 0); g[3].connect(merge, 0, 1);
+        merge.connect(ac.destination); graph = { ac, g };
+      } catch (_) { return; }
+    }
+    graph.ac.resume().catch(() => {});
+    const [cl, cr, al, ar] = v === "caller" ? [1, 1, 0, 0] : v === "agent" ? [0, 0, 1, 1] : [1, 0, 0, 1];
+    [cl, cr, al, ar].forEach((x, i) => graph.g[i].gain.value = x);
+  }
+  const seg = (id, fn) => { const el = $(id); if (!el) return; el.querySelectorAll("button").forEach(b => b.onclick = () => {
+    el.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); fn(b.dataset.v); }); };
+  seg("detailLane", lane);
+  seg("detailRate", v => { audio.playbackRate = +v; });
+  const showAll = () => document.querySelectorAll("#evList li.more").forEach(li => li.classList.remove("more"));
+  if ($("evAll")) $("evAll").onclick = () => { showAll(); applyFilter(); $("evAll").remove(); };
+  let group = "All";
+  function applyFilter() {
+    const rx = EVENT_GROUPS[group];
+    document.querySelectorAll("#evList li").forEach(li => {
+      const k = li.dataset.kind, inGroup = rx == null ? true : rx === "other"
+        ? !Object.values(EVENT_GROUPS).some(r => r instanceof RegExp && r.test(k)) : rx.test(k);
+      li.classList.toggle("hidden", !inGroup || li.classList.contains("more"));
+    });
+  }
+  seg("evFilter", v => { group = v; if (v !== "All") { showAll(); if ($("evAll")) $("evAll").remove(); } applyFilter(); });
+  document.querySelectorAll("#evList li").forEach(li => li.onclick = () => { audio.currentTime = Math.max(0, +li.dataset.t - 1); audio.play().catch(() => {}); });
 }
 
 // ================================================================= command palette (⌘K)
@@ -1217,7 +1305,7 @@ const SB_LABEL = {
   error_rate: ["Calls with errors", "any pipeline error"], agent_talk_share: ["Agent talk share", "of all speech in the call"],
   entity_accuracy: ["Lead fields right", "against the gold set"], judge_mean: ["QA judge score", "agent calls only"],
 };
-const sbState = { channel: "phone", days: 30 };
+const sbState = { channel: "all", days: 30 };
 function sbFmt(m) {
   if (m.value == null) return "–";
   return m.unit === "%" ? pct(m.value) : m.unit === "ms" ? `${m.value} ms` : String(m.value);

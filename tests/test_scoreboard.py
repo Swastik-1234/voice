@@ -149,3 +149,18 @@ def test_backup_voice_down_is_started_and_alerted(monkeypatch):
         await asyncio.sleep(0)
     asyncio.run(run())
     assert started and sent == ["provider_down"]
+
+
+def test_turn_stages_are_disjoint_and_add_up_to_the_reply():
+    m = {"endpoint_ms": 210, "commit_ms": 330, "stt_final_ms": 300, "first_token_ms": 560, "first_audio_ms": 900,
+         "client_v2v_ms": 960}
+    s = callmetrics.turn_stages(m)
+    assert s == {"endpoint": 210, "stt": 120, "llm": 230, "tts": 340, "net": 60}
+    assert sum(s.values()) == m["client_v2v_ms"]                  # the STT is no longer counted twice
+    # the VAD kept firing on noise: the turn ended on stable words, endpoint_ms (1138) > commit_ms (17)
+    s = callmetrics.turn_stages({"endpoint_ms": 1138, "commit_ms": 17, "first_token_ms": 300, "first_audio_ms": 700})
+    assert s["endpoint"] == 17 and s["stt"] == 0 and s["llm"] == 283 and s["net"] is None
+    from app.platform.telemetry import stages
+    spans = stages(m)
+    assert [n for n, _, _ in spans] == ["endpoint", "stt_final", "llm", "tts", "line"]
+    assert all(a == spans[i - 1][2] for i, (_, a, _) in enumerate(spans) if i) and spans[-1][2] == 960

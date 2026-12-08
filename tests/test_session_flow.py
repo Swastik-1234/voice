@@ -307,6 +307,7 @@ def test_tag_only_reply_after_the_acknowledgement_still_speaks():
     async def run():
         s, sent = make("buyer_qualification", "PVC Pipe", FakeLLM("[[HANDOFF]]"))
         s.state = "listening"
+        s.speculate = False                                  # the instant "जी," plays only when no draft is running
         s.fillers = {"जी,": b"\x00\x00" * 2400}
         import random
         random.seed(1)
@@ -320,4 +321,21 @@ def test_tag_only_reply_after_the_acknowledgement_still_speaks():
         out = " ".join(spoken(sent))
         assert len(out.replace("जी,", "").strip()) > 5, out          # a real handoff line, not just "जी,"
         assert "HANDOFF" in s.pending_tags
+    asyncio.run(run())
+
+
+def test_no_eager_acknowledgement_in_front_of_a_drafted_reply():
+    # a "जी," before the commit queued the real reply behind it (client_v2v inflated); with a draft running it waits
+    async def run():
+        s, sent = make("buyer_qualification", "PVC Pipe", FakeLLM("जी, कितने मीटर चाहिए?"))
+        s.state = "listening"
+        s.fillers = {"जी,": b"\x00\x00" * 2400}
+        import random
+        orig = random.random
+        random.random = lambda: 0.9
+        try:
+            await say(s, "मुझे चार इंच का पीवीसी पाइप चाहिए")
+        finally:
+            random.random = orig
+        assert s.metrics[-1].speculative and not s.metrics[-1].ack_ms
     asyncio.run(run())

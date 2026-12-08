@@ -72,4 +72,20 @@ assert.strictEqual(w.state(20, 1.02), "queued");
 assert.strictEqual(w.state(20, 1.2), "playing");
 assert.ok(Math.abs(w.played(20, 1.3) - 0.25) < 1e-9);
 assert.strictEqual(w.state(20, 2), "done");
+// 5. one underrun spike, then clean short replies (1-3 chunks each, as the TTS sends them): the buffer must come back
+// down. It latched at ~250 ms for the rest of call 20261207-164447 (line time 46-55 ms, then 221-254 ms per turn).
+const L = new Playout();
+const buf = [];
+let base = 0;
+for (let k = 0; k < 12; k++) {
+  L.onSeg(1, 200 + k);
+  const a = L.schedule(1.5, base);
+  buf.push(Math.round((a - base) * 1000));
+  L.schedule(1.5, k === 2 ? base + 1.5 + 0.23 : base + 0.2);       // reply 3: its 2nd chunk came 230 ms late
+  base += 10;
+}
+console.log(`one spike then clean replies, buffer per reply (ms): ${buf.join(", ")}`);
+assert.ok(buf[3] >= 200, "the spike is learned at once");
+assert.ok(Math.min(...buf.slice(3, 9)) <= 60, `buffer still ${buf.slice(3, 9)} ms five replies after the spike`);
+assert.ok(buf[11] <= 40, `buffer settled at ${buf[11]} ms`);
 console.log("playout.js: all tests passed");

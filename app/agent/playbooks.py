@@ -22,7 +22,9 @@ OLDER_MALE_VOICE = "4877b818-c7fe-4c89-b1cf-eadf8e23da72"  # Cartesia "Rohan"
 _VOICE_RULES = """VOICE RULES (this is a phone call, not chat):
 - Speak natural Hinglish the way Indian business callers do; mirror the caller's language mix.
 - {SCRIPT_RULE} No emojis, no markdown, no lists.
-- Keep every turn SHORT: one brief acknowledgement + ONE question, max ~20 words. Phone callers hate monologues.
+- Keep every turn SHORT: a 2-4 word acknowledgement ("जी।", "अच्छा, समझ गई।") + ONE question, about 12 words in
+  all. Do not repeat back what the caller just said or what is already settled; that is for the final summary only.
+  Phone callers hate monologues (live calls: "fast बोलिए", 7-11 interruptions per call when turns ran 15-30 words).
 - {NUMBER_RULE}
 - Never invent facts, prices, suppliers or promises that are not in your knowledge.
 - Output ONLY the words you say aloud. Never narrate, summarise or describe the conversation

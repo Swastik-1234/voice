@@ -17,7 +17,7 @@ def test_call_becomes_a_trace_with_stage_spans_and_metrics(monkeypatch):
     assert telemetry.init(tp, MeterProvider(metric_readers=[reader]))
     rec = {"call_id": "c1", "mode": "buyer_qualification", "source": "phone", "agent_id": "agt_x", "agent_version": 3,
            "business_id": "biz_indiamart", "duration_s": 60, "providers": {"llm": "sarvam"},
-           "metrics": [{"turn": 1, "at_s": 10.0, "commit_ms": 300, "stt_final_ms": 280, "first_token_ms": 550,
+           "metrics": [{"turn": 1, "at_s": 10.0, "endpoint_ms": 200, "commit_ms": 300, "stt_final_ms": 280, "first_token_ms": 550,
                         "first_audio_ms": 900, "client_v2v_ms": 1000},
                        {"turn": 2, "at_s": 20.0, "commit_ms": 250, "first_token_ms": 450, "first_audio_ms": 700},
                        {"turn": 3, "commit_ms": 1}],                          # an old record without at_s: skipped

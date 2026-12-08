@@ -5,7 +5,7 @@ from app.pipeline.session import ABUSE, FASTER, HANGUP, SLOWER, CallSession
 READBACK = "तो 2,500 मीटर पीवीसी पाइप, सही है?"
 
 
-TRACKER_LINES = ("LEAD FORM", "NEXT STEP", "SETTLED", "Ask at most ONE")
+TRACKER_LINES = ("LEAD FORM", "NEXT STEP", "SETTLED", "Ask at most ONE", "Keep it to about 12 words")
 
 
 def extra(pb, text, conf, last=""):

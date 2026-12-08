@@ -46,6 +46,10 @@ class TurnTaking:
     rescue_finalize_after_s: float = 0.5   # silence before forcing Finalize
     rescue_batch_after_s: float = 0.7      # then wait this long before batch re-recognition
     rescue_floor_rms: float = 1500.0       # loudness floor before the caller's level is calibrated
+    # the phone line (Exotel 8 kHz): callers measured at 0.54x the browser mic (caller p75 RMS per call, median 1328
+    # on 18 phone calls vs 2462 on 169 browser calls, 2026-12-08), so the same two floors scaled by that ratio
+    phone_soft_pause_abs_rms: float = 650.0
+    phone_rescue_floor_rms: float = 810.0
     rescue_min_conf: float = 0.8           # batch result accepted only above this confidence
     # holding the floor (3-state turn detector): the caller is mid-thought ("मुझे वो... अं") or asked for a moment
     hold_nudge_ms: int = 2200              # silence while holding -> one short nudge ("जी, बोलिए…"), keep listening
