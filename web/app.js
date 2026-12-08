@@ -377,10 +377,13 @@ function lkWire(room, LK) {
   });
   room.on(LK.RoomEvent.TrackSubscribed, (track) => {
     if (track.kind !== "audio") return;
+    document.querySelectorAll("#lkAudio").forEach(e => e.remove());    // exactly one player for the agent's voice
     const el = track.attach(); el.id = "lkAudio"; el.autoplay = true; document.body.appendChild(el);
     room._agentTrack = track;
-    if (playCtx && playAnalyser) { try { playCtx.createMediaStreamSource(new MediaStream([track.mediaStreamTrack])).connect(playAnalyser); } catch (_) {} }
-    if (lkRoom === room) watchOnsets(track);
+    if (lkRoom === room) {             // a pre-warmed room is wired at Start (startCallWebRTC), on that call's meter
+      if (playCtx && playAnalyser) { try { playCtx.createMediaStreamSource(new MediaStream([track.mediaStreamTrack])).connect(playAnalyser); } catch (_) {} }
+      watchOnsets(track);
+    }
   });
   room.on(LK.RoomEvent.ParticipantDisconnected, (p) => { if (p.identity === "asha") { if (lkRoom === room) stopLocal(); else dropWarm(); } });
   room.on(LK.RoomEvent.Disconnected, () => { if (lkRoom === room) { document.querySelectorAll("#lkAudio").forEach(e => e.remove()); lkRoom = null; stopLocal(); } });
@@ -483,7 +486,10 @@ async function startCall() {
   playCtx = new AudioContext();
   playBus = playCtx.createGain();
   playAnalyser = playCtx.createAnalyser(); playAnalyser.fftSize = 512;
-  playBus.connect(playAnalyser); playAnalyser.connect(playCtx.destination);
+  playBus.connect(playAnalyser);
+  // WebRTC: LiveKit already plays the agent through its own <audio> element; the meter chain must stay silent, or
+  // the voice plays twice with two different delays (heard as an echo / double voice, and more of it leaks into the mic)
+  if (transport !== "webrtc") playAnalyser.connect(playCtx.destination);
   playout = new Playout(); reportedStart = new Set(); reportedDone = new Set(); rttMs = null;
   clearInterval(reportTimer); clearInterval(pingTimer);
   reportTimer = setInterval(reportPlayout, 250);
