@@ -113,8 +113,11 @@ class Settings:
     whisper_interim: bool = os.getenv("WHISPER_INTERIM", "0") == "1"
 
     cartesia_api_key: str = os.getenv("CARTESIA_API_KEY", "")
-    sarvam_tts_model: str = os.getenv("SARVAM_TTS_MODEL", "bulbul:v3")
-    sarvam_tts_pace: float = float(os.getenv("SARVAM_TTS_PACE", "1.3"))    # 0.95 felt slow; at 1.2 a caller asked "speed increase" twice (20 Oct)
+    # bulbul:v4-flash won a blind listening test on 13 real agent lines (2026-12-08): 4.92/5 and best on 13 of 13, vs 1.92
+    # for v3 at pace 1.3 with trimmed pauses. v4 speaks naturally fast at its default pace (15.9 chars/s at 1.0 vs v3's
+    # 9.8), so the pace that v3 needed (1.3) is not needed any more. SARVAM_TTS_MODEL=bulbul:v3 goes back.
+    sarvam_tts_model: str = os.getenv("SARVAM_TTS_MODEL", "bulbul:v4-flash")
+    sarvam_tts_pace: float = float(os.getenv("SARVAM_TTS_PACE", "1.0" if os.getenv("SARVAM_TTS_MODEL", "bulbul:v4-flash").startswith("bulbul:v4") else "1.3"))
     cartesia_model: str = os.getenv("CARTESIA_MODEL", "sonic-3")
     cartesia_version: str = os.getenv("CARTESIA_VERSION", "2025-04-16")
 

@@ -26,6 +26,25 @@ from app.providers.base import TTS, TTSStream
 log = logging.getLogger("tts.sarvam")
 _DONE = object()
 URL = "wss://api.sarvam.ai/text-to-speech/ws?model={model}&send_completion_event=true"
+# bulbul:v4 voices are personas ("<name>_<lang>_<style>"); agents and personas still name v3 speakers, translated here
+V4_VOICE = {"neha": "simran_enhi_customer",          # Asha: the voice that won the blind listening test
+            "aditya": "aditya_hi_conversational", "rahul": "rahul_hi_conversational", "ratan": "ratan_hi_customer_expressive",
+            "kabir": "kabir_hi_conversational", "amit": "amit_hi_conversational", "kavya": "kavya_hi_conversational",
+            "pooja": "roopa_hi_conversational", "simran": "simran_hi_conversation", "ritu": "ritu_hi_conversation",
+            "priya": "shreya_hi_conversational", "manan": "manan_hi_conversational", "rohan": "mohit_hi_conversational"}
+
+
+def v4() -> bool:
+    return settings.sarvam_tts_model.startswith("bulbul:v4")
+
+
+def speaker_for(name: str) -> str:
+    """The speaker id the configured model accepts (a v4 persona id passes through unchanged)."""
+    if not v4() or "_" in name:
+        return name
+    return V4_VOICE.get(name, "simran_enhi_customer")
+
+
 # playbook voice ids (Cartesia) -> Bulbul v3 speakers
 VOICE_MAP = {"a81fccdc-5595-4dfc-ae76-4de6a515b8a2": "neha",     # Asha (clearest numbers among female voices tested)
              "910fb75e-1d20-4840-ac63-ac6b26a71bdc": "aditya",   # Gurpreet
@@ -78,7 +97,7 @@ def shorten_pauses(pcm: bytes, rate: int, max_ms: int = 260, to_ms: int = 200) -
 
 class SarvamTTSStream(TTSStream):
     def __init__(self, speaker: str, pace: float | None = None):
-        self.speaker = speaker
+        self.speaker = speaker_for(speaker)
         self.pace = pace or settings.sarvam_tts_pace
         self.queue: asyncio.Queue = asyncio.Queue()
         self.cancelled = False
@@ -103,7 +122,8 @@ class SarvamTTSStream(TTSStream):
             await self.ws.send(json.dumps({"type": "config", "data": {
                 "model": settings.sarvam_tts_model, "language_code": "hi-IN", "speaker": self.speaker, "pace": self.pace,
                 "speech_sample_rate": settings.tts_sample_rate, "output_audio_codec": "linear16",
-                "min_buffer_size": 30, "max_chunk_length": 250}}))
+                "min_buffer_size": 30, "max_chunk_length": 250,
+                **({"enable_preprocessing": True} if v4() else {})}}))      # v4: numbers and English words as printed
             self._ready.set()
             async for raw in self.ws:
                 msg = json.loads(raw)
@@ -112,15 +132,18 @@ class SarvamTTSStream(TTSStream):
                     pcm = base64.b64decode(msg["data"]["audio"])
                     if len(pcm) % 2:
                         pcm = pcm[:-1]
-                    if self._seg_start:
+                    if self._seg_start and (not v4() or self.finals == 0):
+                        # v4: only the reply's first segment (time to first audio); later lead-ins are its own pauses
                         pcm = trim_lead(pcm, settings.tts_sample_rate)
                         self._seg_start = not pcm
+                    elif self._seg_start:
+                        self._seg_start = False
                     if pcm:
                         self._emit(self._held)
                         self._held = pcm
                 elif kind == "event" and msg.get("data", {}).get("event_type") == "final":
                     self.finals += 1
-                    self._emit(trim_tail(self._held, settings.tts_sample_rate) if self._held else b"")
+                    self._emit(trim_tail(self._held, settings.tts_sample_rate, 320 if v4() else 140) if self._held else b"")
                     self._held = b""
                     self._seg_start = True
                     if self.ended and self.finals >= self.flushes:
@@ -147,7 +170,9 @@ class SarvamTTSStream(TTSStream):
                 await self.ws.close()
 
     def _emit(self, pcm: bytes):
-        if pcm:
+        # v3 paused ~370 ms at every comma (halting on a phone), so its pauses were capped at 200 ms. v4's pauses are
+        # natural and varied: leave them alone (flattened pauses were part of what made v3 sound robotic)
+        if pcm and not v4():
             pcm = shorten_pauses(pcm, settings.tts_sample_rate)
             # a pause can straddle two chunks: count the silence already played at the end of the previous one
             rate = settings.tts_sample_rate

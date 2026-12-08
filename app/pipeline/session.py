@@ -105,7 +105,7 @@ def voice_script(tts) -> str:
     if type(tts).__name__ == "FallbackTTS" and type(cloud).out_of_credit:
         return "devanagari"                       # will fall back to Kokoro
     if type(cloud).__name__ == "SarvamTTS":
-        return "devanagari_digits"
+        return "mixed" if settings.sarvam_tts_model.startswith("bulbul:v4") else "devanagari_digits"
     return "roman"
 
 
@@ -390,7 +390,7 @@ class CallSession:
         script = voice_script(tts)
         if script != "roman":
             use_script(pb, script)
-        self.voice_needs_sentences = script == "devanagari_digits"      # Sarvam Bulbul
+        self.voice_needs_sentences = script in ("devanagari_digits", "mixed")      # Sarvam Bulbul (v3 / v4)
         self.state_llm = state_llm             # background tracker (None = disabled)
         if hasattr(llm, "on_fallback"):
             llm.on_fallback = lambda detail: self._event("llm_fallback", detail=detail)

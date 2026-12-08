@@ -40,6 +40,12 @@ SCRIPTS = {
     "devanagari_digits": ('Write EVERYTHING in Devanagari script, including English words, product names and units '
                           '(e.g. "इंडियामार्ट", "पीवीसी पाइप", "जीएसटी बिल", "व्हाट्सएप", "ऑनलाइन"). Never use Latin letters.',
                           'Numbers: write them as DIGITS with the unit in Devanagari ("500 किलो", "2,500 मीटर").'),
+    # Sarvam bulbul:v4 (its own guidance, and the voice that won our listening test): each language in its own script
+    "mixed": ('Write the way Indians text in Hinglish: Hindi words in Devanagari, English words in English letters '
+              '(e.g. "आपका order confirm हो गया", "कितने piece चाहिए?", "delivery किस शहर में चाहिए?", "IndiaMART", '
+              '"WhatsApp", "PVC pipe", "GST bill"). Never write Hindi in English letters, never write English words in '
+              'Devanagari.',
+              'Numbers: write them as DIGITS with the unit ("500 kg", "2,500 meter", "2.5 kg", "20 मिनट").'),
     "devanagari": ('Write EVERYTHING in Devanagari script, including English words, product names and units '
                    '(e.g. "इंडियामार्ट", "पीवीसी पाइप", "जीएसटी बिल", "व्हाट्सएप", "ऑनलाइन"). Never use Latin letters.',
                    'Numbers: write them as Hindi words in Devanagari with the unit ("पाँच सौ किलो", "ढाई हज़ार मीटर").'),
@@ -435,9 +441,30 @@ TRAINER_OPENINGS = {"ramesh_busy": "हाँ, बोलो, कौन?", "gurpr
                     "neha_curious": "हेलो, नेहा स्पीकिंग। जी, बताइए?"}
 
 
+_MIXED_ENQUIRY = {"PVC pipe price": "PVC pipe के rate", "silai machine for factory": "factory के लिए सिलाई machine",
+                  "grey fabric bulk": "grey fabric", "capacitor for cement plant": "cement plant के लिए capacitor",
+                  "solar panel 5kw": "5 kW solar panel"}
+
+
+def _mixed_openings(pb: Playbook) -> Playbook:
+    c = pb.context
+    if pb.id == "buyer_qualification":
+        name = _DEV_NAMES.get(c.get("buyer_name"), c.get("buyer_name", ""))
+        enq = _MIXED_ENQUIRY.get(c.get("enquiry"), c.get("enquiry", ""))
+        pb.opening = f"नमस्ते {name}, मैं आशा बोल रही हूँ IndiaMART से। आपने अभी {enq} के लिए enquiry की थी, दो मिनट बात कर सकते हैं?"
+    elif pb.id == "seller_pitch":
+        name = _DEV_NAMES.get(c.get("seller_name"), c.get("seller_name", ""))
+        pb.opening = f"नमस्ते {name}, मैं आशा, IndiaMART से। आपने हमारे paid plans में interest दिखाया था, क्या अभी दो मिनट बात हो सकती है?"
+    elif pb.id == "trainer":
+        pb.opening = TRAINER_OPENINGS.get(c.get("id"), "हाँ, हेलो? कौन बोल रहा है?")
+    return pb
+
+
 def use_script(pb: Playbook, script: str) -> Playbook:
     """Switch a playbook to the script the active TTS voice can pronounce (also rewrites the opening line)."""
     pb.script = script
+    if script == "mixed":
+        return _mixed_openings(pb)
     if not script.startswith("devanagari"):
         return pb
     c = pb.context

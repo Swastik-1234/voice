@@ -34,9 +34,10 @@ NEGATE = {"नहीं", "नही", "ना", "nahi", "nahin", "nai", "na", "
 # what an agent line is asking about (Devanagari + Roman Hinglish + English)
 TOPIC_WORDS = {
     "quantity": ("कितने", "कितना", "कितनी", "क्वांटिटी", "मात्रा", "quantity", "kitne", "kitna", "kitni", "how many", "how much"),
-    "unit": ("यूनिट", "unit", "पीस या", "किलो या", "मीटर या", "टन या", "piece ya", "kg ya", "meter ya"),
+    "unit": ("यूनिट", "unit", "पीस या", "किलो या", "मीटर या", "टन या", "piece ya", "kg ya", "meter ya",
+             "piece या", "kg या", "meter या", "ton या", "pieces या"),
     "city": ("शहर", "सिटी", "city", "shahar", "डिलीवरी कहाँ", "डिलीवरी कहां", "कहाँ चाहिए", "कहां चाहिए", "delivery kahan",
-             "location", "लोकेशन"),
+             "location", "लोकेशन", "delivery कहाँ", "delivery कहां", "delivery कहा"),
     "timeline": ("कब तक", "कब चाहिए", "कब से", "टाइमलाइन", "timeline", "kab tak", "kab chahiye", "कितने दिन", "when do",
                  "by when", "जल्दी"),
     "purpose": ("खुद के", "अपने इस्तेमाल", "रीसेल", "resale", "own use", "khud", "बेचने", "किस काम", "use karenge",
@@ -328,7 +329,10 @@ def _spec_cues(item: dict) -> list[str]:
     return cues + ["specification", "स्पेसिफिकेशन", "टाइप", "type", "ब्रांड", "brand", "साइज़", "साइज", "size", "ग्रेड",
                    "grade", "मॉडल", "model", "कौन सा", "कौनसा", "kaun sa", "डायमीटर", "डाइमीटर", "व्यास", "मोटाई", "थिकनेस",
                    "वॉट", "वाट", "कैपेसिटी", "क्षमता", "लंबाई", "लम्बाई", "कलर", "रंग", "मिलीमीटर", "इंच", "जीएसएम", "प्लाई",
-                   "वोल्टेज", "एचपी", "kva", "केवीए", "वैरायटी", "variety", "पैकिंग", "packing"]
+                   "वोल्टेज", "एचपी", "kva", "केवीए", "वैरायटी", "variety", "पैकिंग", "packing",
+                   # the v4 voice's mixed script: English spec words in English letters
+                   "diameter", "thickness", "capacity", "length", "colour", "color", "inch", "gsm", "ply", "voltage",
+                   "watt", "grade", "pressure", "class"]
 
 
 def merge_extractor(state: dict, slots: dict) -> dict:
