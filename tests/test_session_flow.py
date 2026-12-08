@@ -191,13 +191,15 @@ def test_pitch_agent_adapts_to_annoyed_caller():
         s.state = "listening"
         await say(s, "यार कितनी बार कॉल करोगे, फालतू परेशान मत करो")
         assert any("CALLER MOOD: annoyed" in m["content"] for m in llm.calls[-1])
-        assert s.tts.streams[-1].pace == 1.2                     # calmer, slower voice
+        spoke = [t for t in s.tts.streams if t.texts and not t.cancelled]      # the stream the reply was said on
+        assert spoke[-1].pace == 1.2                                 # calmer, slower voice
         ev = [d for d in sent if d.get("type") == "event" and d.get("kind") == "caller_emotion"]
         assert ev and "annoyed" in ev[-1]["detail"]
         await asyncio.sleep(0.9)                                # a new turn, not a continuation (gap 0.8 s)
         s.state = "listening"
         await say(s, "अच्छा ठीक है, बताइए बढ़िया क्या है आपके प्लान में")
-        assert s.caller_emotion == "warm" and s.tts.streams[-1].pace == 1.34
+        spoke = [t for t in s.tts.streams if t.texts and not t.cancelled]
+        assert s.caller_emotion == "warm" and spoke[-1].pace == 1.34
     asyncio.run(run())
 
 
@@ -339,3 +341,58 @@ def test_no_eager_acknowledgement_in_front_of_a_drafted_reply():
             random.random = orig
         assert s.metrics[-1].speculative and not s.metrics[-1].ack_ms
     asyncio.run(run())
+
+
+def test_a_drafted_reply_plays_audio_synthesised_during_the_silence():
+    # model + voice first-audio (~300 + ~500 ms on Sarvam) were on the critical path even of drafted turns
+    async def run():
+        from app.pipeline.session import PrefetchedVoice
+        s, sent = make("buyer_qualification", "PVC Pipe", FakeLLM("जी, समझ गई। कितने मीटर चाहिए?"))
+        s.voice_needs_sentences = True                           # Bulbul rules: the first phrase goes out alone
+        s.state = "listening"
+        text = "मुझे चार इंच का पीवीसी पाइप चाहिए"
+        await s._on_transcript(TranscriptEvent(text=text, is_final=True, confidence=0.95))
+        s.last_voice = s.last_text_change = s.now() - 0.3
+        await s._maybe_speculate(text, 300, 200)
+        for _ in range(50):
+            if s.spec and isinstance(s.spec.get("voice"), PrefetchedVoice) and s.spec["voice"].chunks:
+                break
+            await asyncio.sleep(0.01)
+        pre = s.spec["voice"]
+        assert pre.text == "जी, समझ गई। " and pre.chunks                 # audio ready before the turn is committed
+        s.last_voice = s.last_text_change = s.now() - 2.0
+        await s._tick()
+        await asyncio.wait_for(s.reply_task, 5)
+        m = s.metrics[-1]
+        assert m.speculative and m.prefetched_ms is not None
+        assert pre.stream.texts[0] == "जी, समझ गई। " and "मीटर" in "".join(pre.stream.texts)   # the rest followed on it
+        assert "कितने मीटर चाहिए" in spoken(sent)[-1]
+    asyncio.run(run())
+
+
+def test_a_prefetched_voice_for_other_words_is_never_played():
+    async def run():
+        s, sent = make("buyer_qualification", "PVC Pipe", FakeLLM("जी, समझ गई। कितने मीटर चाहिए?"))
+        s.voice_needs_sentences = True
+        s.state = "listening"
+        await s._on_transcript(TranscriptEvent(text="मुझे चार इंच का", is_final=True, confidence=0.95))
+        s.last_voice = s.last_text_change = s.now() - 0.3
+        await s._maybe_speculate("मुझे चार इंच का", 300, 200)
+        for _ in range(50):
+            if s.spec and s.spec.get("voice"):
+                break
+            await asyncio.sleep(0.01)
+        old = s.spec["voice"]
+        await say(s, "पीवीसी पाइप चाहिए")                  # more words: that draft (and its audio) is discarded
+        await asyncio.sleep(0.05)
+        assert old.stream.cancelled                                   # the stale audio was closed, never played
+        assert "कितने मीटर चाहिए" in spoken(sent)[-1]
+    asyncio.run(run())
+
+
+def test_the_first_phrase_is_not_stuck_behind_an_early_comma():
+    # on Bulbul a reply opening "जी, …" used to be spoken only after the model had finished the whole reply
+    from app.pipeline.session import first_phrase, phrase_end
+    assert phrase_end("जी, समझ गई। कितने मीटर?", 8).group(0).startswith("।")
+    assert first_phrase("जी, समझ गई। कितने", True) == "जी, समझ गई। "
+    assert first_phrase("जी, समझ", True) is None and first_phrase("[[HANDOFF]]", True) is None

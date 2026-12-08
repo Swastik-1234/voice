@@ -136,6 +136,8 @@ class Settings:
     tt: TurnTaking = field(default_factory=TurnTaking)
     silence_timeout_s: float = float(os.getenv("SILENCE_TIMEOUT_S", "9"))    # caller silent -> check in, then close
     max_call_s: float = float(os.getenv("MAX_CALL_S", "600"))               # 10 min hard stop (Vapi default)
+    # drafted turns: synthesise the reply's first phrase during the caller's silence, release it at the commit
+    prefetch_voice: bool = os.getenv("PREFETCH_VOICE", "1") == "1"
     llm_hedge_s: float = float(os.getenv("LLM_HEDGE_S", "0.9"))   # talker silent this long -> race the next model (0 = off)
     speculate: bool = os.getenv("SPECULATE", "1") == "1"   # draft the reply on the interim while the STT final is in flight
 

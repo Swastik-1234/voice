@@ -164,6 +164,99 @@ ACK_LEAD = re.compile(r"^\s*(जी हाँ|जी|अच्छा|ठीक �
                       r"(?=[\s,।.!?]|$)\s*[,।.!]?\s*", re.I)        # word boundary: never cut "जीएसटी"
 
 
+class PrefetchedVoice:
+    """The first phrase of a DRAFTED reply, synthesised while the caller is still silent: its audio is buffered and
+    released the moment the turn is committed (if the reply really starts with exactly this phrase). Takes the model's
+    first words and the voice's first-audio time (~300 + ~500 ms on Sarvam) off the critical path of a drafted turn.
+    Wraps the voice stream: audio() replays what was buffered, then follows the live stream; text goes straight on."""
+
+    def __init__(self, stream, text: str, pace: float | None = None):
+        self.stream, self.text, self.pace = stream, text, pace
+        self.chunks: list[bytes] = []
+        self.done, self.failed = False, False
+        self.first_push: float | None = None
+        self._more = asyncio.Event()
+        self._reader = asyncio.create_task(self._read())
+
+    async def _read(self):
+        try:
+            async for c in self.stream.audio():
+                self.chunks.append(c)
+                self._more.set()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self.failed = True
+        finally:
+            self.done = True
+            self._more.set()
+
+    def ready_ms(self) -> int:
+        return sum(len(c) for c in self.chunks) // 2 * 1000 // max(1, settings.tts_sample_rate)
+
+    async def audio(self):
+        i = 0
+        while True:
+            while i < len(self.chunks):
+                i += 1
+                yield self.chunks[i - 1]
+            if self.done:
+                return
+            self._more.clear()
+            if i < len(self.chunks):
+                continue
+            await self._more.wait()
+
+    async def push_text(self, text: str):
+        await self.stream.push_text(text)
+
+    async def end_text(self):
+        await self.stream.end_text()
+
+    async def cancel(self):
+        self._reader.cancel()
+        try:
+            await self.stream.cancel()
+        except Exception:
+            pass
+
+
+def phrase_end(buf: str, min_comma: int):
+    """The first place a phrase may end: a sentence end, or a comma at least `min_comma` chars in. (The reply loop
+    used to take the LEFTMOST boundary and, when that was a too-early comma ("जी, …"), wait for more text, which never
+    moves the leftmost boundary: on Bulbul a reply opening "जी, …" was spoken only once the model had finished it all.)"""
+    for mt in PHRASE_END.finditer(buf):
+        if not (mt.group(2) and mt.end() < min_comma):
+            return mt
+    return None
+
+
+def first_phrase(text: str, sentence_only: bool) -> str | None:
+    """The phrase the reply loop will push FIRST, predicted from a draft's text so far (None: not settled yet). Mirrors
+    _reply's first-push rules (tags dropped, an early comma piece needs 8+ chars on Bulbul, a comma piece whose core is
+    under 12 chars is held and merged with the next one). Only a prediction: the audio is used only if the reply's
+    actual first phrase is identical."""
+    buf = TAG_RE.sub("", normalize_tags(text))
+    if "[[" in buf:
+        return None
+    held = ""
+    while True:
+        mt = phrase_end(buf, 8 if sentence_only else 2)
+        if not mt:
+            return None
+        phrase, buf = buf[: mt.end()], buf[mt.end():]
+        if NARRATION.match(phrase):
+            return None
+        phrase = STRAY_TAG.sub("", MARKDOWN.sub("", phrase))
+        probe = held + phrase
+        m_lead = ACK_LEAD.match(probe)
+        core = probe[m_lead.end():] if m_lead else probe
+        if mt.group(2) and len(_norm_text(core)) < 12:
+            held = probe
+            continue
+        return spoken_hindi(probe) if sentence_only else probe
+
+
 @dataclass
 class TurnMetrics:
     turn: int
@@ -180,6 +273,9 @@ class TurnMetrics:
     client_v2v_ms: float | None = None   # caller stops -> reply AUDIBLE at the caller (client playout report, RTT-corrected)
     # per-stage trace (ms after the caller's last voice): where the time of this turn went
     stt_final_ms: float | None = None   # the STT's final transcript arrived (0 = it was already in hand when the voice ended)
+    draft_lead_ms: float | None = None  # the draft used for this reply started this long before the commit
+    prefetched_ms: float | None = None  # the reply's first phrase was synthesised during the silence: audio already
+                                        # buffered at the first push (ms of it)
     untranscribed_tail_ms: float | None = None   # voice after the last final that produced no words (breath, a trailing
                                                  # syllable, noise): why stt_final_ms used to come out negative
     commit_ms: float | None = None      # the turn was committed (LLM request sent)
@@ -270,6 +366,7 @@ class CallSession:
         self.silence_timeout_s = pb.plan.get("silence_timeout_s", settings.silence_timeout_s)
         self.max_call_s = pb.plan.get("max_call_s", settings.max_call_s)
         self.speculate = settings.speculate
+        self.prefetch_voice = settings.prefetch_voice
         self.caller_emotion: str | None = None      # agent calls: how the caller sounds now (drives style + pace)
         self.tracker_sentiment: str | None = None
         self.experiment = parse_experiment(settings.ab_experiment)
@@ -437,7 +534,7 @@ class CallSession:
         if self.reply_task and not self.reply_task.done():
             self.reply_task.cancel()
         if self.spec:
-            self.spec["task"].cancel()
+            self._drop_spec(self.spec)
         if self._warm:
             await self._warm["stream"].cancel()
             self._warm = None
@@ -956,7 +1053,7 @@ class CallSession:
                                   + (f", pace {pace:.2f}" if pace else ""))
         spec, self.spec = self.spec, None
         if spec and not (spec["key"] == _norm_text(text) and _hint_key(spec["hints"]) == _hint_key(hints)):
-            spec["task"].cancel()                    # the caller kept talking / the words changed: discard the draft
+            self._drop_spec(spec)                    # the caller kept talking / the words changed: discard the draft
             spec = None
         speed = getattr(self.tts, "set_pace", None)
         if speed and (FASTER.search(text) or SLOWER.search(text)):
@@ -965,12 +1062,12 @@ class CallSession:
             await self._event("speech_rate", detail=f"pace {new:.2f}")
             hints += "\nThe caller asked you to change your speaking speed; it has been changed. Just say 'जी' and continue."
             if spec:
-                spec["task"].cancel()
+                self._drop_spec(spec)
                 spec = None
         self._spawn_state_update()
         await self._set_state("thinking")
         if spec and (ABUSE.search(text) or HANGUP.search(text)) and self.pb.ai_role == "agent":
-            spec["task"].cancel()
+            self._drop_spec(spec)
             spec = None
         if self.pb.ai_role == "agent" and ABUSE.search(text):
             self.abuse_strikes += 1
@@ -982,6 +1079,7 @@ class CallSession:
             if spec:
                 self.spec_hits += 1
                 m.speculative = True
+                m.draft_lead_ms = round((self.now() - spec.get("t", self.now())) * 1000)
             self.reply_task = asyncio.create_task(self._reply(hints, m, t_last_voice=self.last_voice, spec=spec))
         m.ack_ms, self._pending_ack_ms = self._pending_ack_ms, 0
 
@@ -1090,7 +1188,7 @@ class CallSession:
         if self.spec and self.spec["key"] == key:
             return
         if self.spec:
-            self.spec["task"].cancel()
+            self._drop_spec(self.spec)
         confs = self.final_confs + ([0.8] if self.interim else [])
         conf = sum(confs) / len(confs) if confs else 1.0
         streak = self.low_conf_streak + 1 if conf < call_state.LOW_ASR_CONF else 0
@@ -1100,18 +1198,58 @@ class CallSession:
         msgs = call_state.build_messages(self.history + [{"role": "user", "content": text}], hints)
         q: asyncio.Queue = asyncio.Queue()
 
+        spec: dict = {"key": key, "hints": hints, "q": q, "voice": None, "t": self.now()}
+        pace = self._voice_pace()
+
+        async def prefetch(phrase: str):
+            # the caller is still silent: synthesise the first phrase now, so its audio is waiting at the commit
+            try:
+                stream = await self.tts.new_stream(self.pb.voice_id, "hi", pace=pace)
+                spec["voice"] = PrefetchedVoice(stream, phrase, pace)
+                await stream.push_text(phrase)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.info("voice prefetch failed: %s", e)
+
         async def run():
+            text, fetch = "", None
             try:
                 async with aclosing(self.llm.stream(msgs)) as g:
                     async for tok in g:
                         q.put_nowait(tok)
+                        if fetch is None and self.prefetch_voice:
+                            text += tok
+                            phrase = first_phrase(text, self.voice_needs_sentences)
+                            if phrase and phrase.strip():
+                                fetch = asyncio.create_task(prefetch(phrase))
                 q.put_nowait(_SPEC_END)
+                if fetch is None and self.prefetch_voice and text.strip() and "[[" not in text:
+                    # a short reply with no early phrase end is pushed whole when the stream ends: prefetch that
+                    whole = STRAY_TAG.sub("", MARKDOWN.sub("", TAG_RE.sub("", normalize_tags(text)))).strip()
+                    if whole and not NARRATION.match(whole):
+                        fetch = asyncio.create_task(prefetch(spoken_hindi(whole) if self.voice_needs_sentences else whole))
+                if fetch:
+                    await fetch
             except asyncio.CancelledError:
+                if fetch:
+                    fetch.cancel()
                 raise
             except Exception as e:
                 q.put_nowait(e)
-        self.spec = {"key": key, "hints": hints, "q": q, "task": asyncio.create_task(run())}
+        spec["task"] = asyncio.create_task(run())
+        self.spec = spec
         self.spec_started += 1
+
+    def _drop_spec(self, spec: dict | None):
+        """Throw a draft away: its model stream and any voice it prefetched."""
+        if not spec:
+            return
+        spec["task"].cancel()
+        v = spec.get("voice")
+        if v is not None:
+            spec["voice"] = None
+            asyncio.ensure_future(v.cancel())
 
     def _spawn_state_update(self):
         if self._state_tasks or self.state_llm is None:     # one in flight is enough / disabled on-device
@@ -1243,6 +1381,7 @@ class CallSession:
         held = ""           # a too-short first comma piece ("जी,"), held so the repeat guard can judge it
         sentences, total_chars, capped = 0, 0, False
         ack_stripped = False
+        adopted_checked = False      # the first pushed phrase was compared with the draft's prefetched voice
         try:
             # aclosing: leaving this loop early (cap, guard, regenerate, barge-in) closes the LLM stream at once
             async with aclosing(tokens()) as token_stream:
@@ -1269,7 +1408,6 @@ class CallSession:
                         if buf.strip():
                             ack_stripped = True
                     while True:
-                        mt = PHRASE_END.search(buf)
                         # the FIRST phrase may break at an early comma so audio starts sooner; later ones need 25+ chars
                         # chunked voices (Bulbul) synthesise each push separately: give them whole sentences, never
                         # comma pieces, or prosody resets mid-sentence. Streaming voices (Cartesia/Kokoro) can start early.
@@ -1277,7 +1415,8 @@ class CallSession:
                         # Bulbul: the first clause ("जी, ठीक है,") may go out alone so audio starts ~300 ms sooner; after
                         # that only whole sentences (each push is synthesised separately; comma pieces sound choppy)
                         min_comma = (8 if first_push is None else 10**6) if sentence_only else (2 if first_push is None else 25)
-                        if not mt or (mt.group(2) and mt.end() < min_comma):
+                        mt = phrase_end(buf, min_comma)
+                        if not mt:
                             break
                         phrase, buf = buf[: mt.end()], buf[mt.end():]
                         if not mt.group(2):
@@ -1337,7 +1476,22 @@ class CallSession:
                             break
                         phrase = spoken_hindi(phrase) if sentence_only else phrase
                         self.agent_text_now += phrase
-                        await self.tts_stream.push_text(phrase)
+                        pre = spec.get("voice") if not adopted_checked else None
+                        adopted_checked = True
+                        # same words AND same voice pace: the caller's mood (read at the commit) can change the pace
+                        if pre is not None and pre.text == phrase and not pre.failed and pre.pace == self._voice_pace():
+                            # this exact phrase was synthesised during the caller's silence: play it now, and send the
+                            # rest of the reply down the same stream (the socket taken for this reply is not needed)
+                            spec["voice"] = None
+                            audio_task.cancel()
+                            await self.tts_stream.cancel()
+                            pre.first_push = first_push
+                            m.prefetched_ms = pre.ready_ms()
+                            self.tts_stream = stream = pre
+                            audio_task = asyncio.create_task(self._pump_audio(pre, m, t_last_voice))
+                            audio_task.add_done_callback(lambda _: guard.cancel())
+                        else:
+                            await self.tts_stream.push_text(phrase)
                         if capped:
                             break
             spec["task"].cancel()                   # capped/guarded: stop generating the rest (no-op when finished)
@@ -1407,6 +1561,11 @@ class CallSession:
             audio_task.cancel()
             await self._event("error", detail=str(e)[:200])
             return
+        finally:
+            v = spec.get("voice")
+            if v is not None:                          # prefetched for a first phrase the reply did not say
+                spec["voice"] = None
+                asyncio.ensure_future(v.cancel())
         full = normalize_tags(full)
         self.pending_tags = TAG_RE.findall(full)
         spoken = STRAY_TAG.sub("", MARKDOWN.sub("", TAG_RE.sub("", full))).strip()
