@@ -13,7 +13,11 @@ import asyncio
 
 import pytest
 
-from tests.realtime.bench import CHARS_PER_S, Bench
+from tests.realtime.bench import CHARS_PER_S, CLIPS, Bench
+
+# the bench plays a real person's recorded voice (data/asr/real/*.wav), which never goes into git: on a checkout
+# without those recordings (CI, a fresh clone) these tests skip instead of failing
+pytestmark = pytest.mark.skipif(not any(CLIPS.glob("*.wav")), reason="real-voice clips (data/asr/real/*.wav) are not in this checkout")
 
 OPEN = "नमस्ते सुरेश जी, मैं आशा, इंडियामार्ट से। दो मिनट बात कर सकते हैं?"
 LONG = ("जी बिल्कुल, रेट हम आपको अभी बता देते हैं, पर पहले ये बताइए कि आपको किस साइज़ का पाइप चाहिए और डिलीवरी किस शहर "
