@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Asha Voice · IndiaMART · v2</title>
+<script>try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch (_) {}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&family=Noto+Sans+Devanagari:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <a class="brand" href="#/overview">
+      <span class="mark"><svg viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg></span>
+      <span><b>Asha Voice</b><small>IndiaMART voice agents</small></span>
+    </a>
+
+    <div class="nav-label">Work</div>
+    <nav class="nav">
+      <a href="#/overview" data-page="overview"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg><span>Overview</span><kbd>1</kbd></a>
+      <a href="#/call" data-page="call"><svg viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg><span>Practice call</span><kbd>8</kbd></a>
+      <a href="#/library" data-page="library"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 9.5v5l4-2.5-4-2.5Z"/></svg><span>Calls</span><span class="nav-n" id="navN-library"></span><kbd>3</kbd></a>
+    </nav>
+    <div class="nav-label">Build</div>
+    <nav class="nav">
+      <a href="#/agents" data-page="agents"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/><path d="M19 3v4M17 5h4"/></svg><span>Agents</span><span class="nav-n" id="navN-agents"></span><kbd>2</kbd></a>
+    </nav>
+    <div class="nav-label">Measure</div>
+    <nav class="nav">
+      <a href="#/scoreboard" data-page="scoreboard"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Scoreboard</span><kbd>4</kbd></a>
+      <a href="#/quality" data-page="quality"><svg viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 4.5 3.4 8.4 8 9 4.6-.6 8-4.5 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg><span>Quality</span><span class="nav-n" id="navN-quality"></span><kbd>5</kbd></a>
+      <a href="#/analytics" data-page="analytics"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span>Analytics</span><kbd>6</kbd></a>
+    </nav>
+    <div class="nav-label">Operate</div>
+    <nav class="nav">
+      <a href="#/control" data-page="control"><svg viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg><span>Control tower</span><kbd>7</kbd></a>
+      <a href="#/settings" data-page="settings" style="display:none"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg><span>Settings</span></a>
+    </nav>
+    <button class="cmdk-btn" id="cmdkBtn" type="button" aria-label="Search and commands"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>Search or jump to…</span><kbd>⌘K</kbd></button>
+
+    <div class="user-chip" id="userChip"></div>
+    <div class="side-foot">
+      <div class="health" id="sideFoot"><i class="dot"></i><span>Checking providers…</span></div>
+      <button class="icon-btn" id="themeBtn" title="Toggle theme (T)" aria-label="Toggle theme"></button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <!-- ================= SETTINGS (admin) ================= -->
+    <section class="page hidden" id="page-settings">
+      <div class="page-head"><div><div class="eyebrow">Operate · settings</div><h1>Settings</h1><p class="lede">Who can use this workspace, machine access for integrations, and a record of every change.</p></div></div>
+      <div class="set-tabs" role="tablist" aria-label="Settings sections">
+        <button role="tab" data-tab="team" aria-selected="true">Team</button><button role="tab" data-tab="keys" aria-selected="false">Webhooks &amp; keys</button>
+        <button role="tab" data-tab="numbers" aria-selected="false">Phone numbers</button><button role="tab" data-tab="audit" aria-selected="false">Audit log</button></div>
+      <div class="set-panel" data-panel="team">
+        <section class="card an-sec" id="secTeam"><div class="set-h"><span><b>Team</b><small>Invites are one-time setup links; people choose their own password.</small></span>
+          <button class="btn primary" id="setInviteBtn">Invite a teammate</button></div><div id="setTeam"></div></section></div>
+      <div class="set-panel hidden" data-panel="keys"><div class="an-two">
+        <section class="card an-sec" id="secInteg"><div class="set-h"><span><b>CRM webhook</b><small>Signed with your secret; three attempts per event.</small></span></div><div id="setInteg"></div></section>
+        <section class="card an-sec" id="secKeys"><div class="set-h"><span><b>API keys</b><small>A key is shown once when it is made. After that only its prefix is kept.</small></span></div><div id="setKeys"></div>
+          <div class="set-foot">Every change here is written to the audit log with who made it and when.</div></section></div></div>
+      <div class="set-panel hidden" data-panel="numbers"><section class="card an-sec"><div class="set-h"><span><b>Phone numbers</b><small>Which agent answers which number on the phone line.</small></span></div><div id="setNumbersSlot"></div></section></div>
+      <div class="set-panel hidden" data-panel="audit"><section class="card an-sec" id="secAudit"><div class="set-h"><span><b>Audit log</b><small>The latest 60 changes, newest first.</small></span></div><div id="setAudit"></div></section></div>
+    </section>
+
+    <!-- ================= OVERVIEW ================= -->
+    <section class="page hidden" id="page-overview">
+      <div class="page-head ov-head">
+        <div><div class="eyebrow" id="ovDate">Today</div><h1 id="ovHello">Hello.</h1></div>
+        <div class="head-actions">
+          <div class="seg sm" id="ovPeriod" role="group" aria-label="Period"><button data-v="1">Today</button><button data-v="7" class="on">7 days</button><button data-v="30">30 days</button></div>
+          <a class="btn primary" href="#/call">Start a practice call</a></div>
+      </div>
+      <section class="ov-hero2" id="ovHero" aria-label="This period"></section>
+      <div class="ov-cols">
+        <div class="ov-main">
+          <section class="card ov-sec" aria-label="Live now"><div class="ov-sec-h"><h2>Live now</h2><span id="ovLiveSub"></span></div><div id="ovLive"></div></section>
+          <section class="card ov-sec" aria-label="Latest calls"><div class="ov-sec-h"><h2>Latest calls</h2><a href="#/library" id="ovAll">All calls →</a></div><div id="ovCalls"></div></section>
+        </div>
+        <aside class="ov-side">
+          <section class="card ov-sec ov-need" aria-label="Needs you"><h2>Needs you <span id="ovNeedN"></span></h2><div id="ovNeed"></div></section>
+          <section class="card ov-sec" aria-label="Calls and leads per day"><div class="ov-sec-h"><h2 id="ovWeekT">This week</h2>
+            <span class="wk-key"><span><i class="c"></i>calls</span><span><i class="l"></i>leads</span></span></div><div id="ovWeek"></div></section>
+          <section class="card ov-sec ov-prov" aria-label="Providers" id="ovProv"></section>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ================= PRACTICE CALL ================= -->
+    <section class="page" id="page-call">
+      <div class="page-head">
+        <div>
+          <div class="eyebrow" id="modeEyebrow">Practice · Role-play</div>
+          <h1 id="modeTitle">Practice call</h1>
+          <p class="lede" id="modeLede">Pick a supplier, then call them. Speak Hindi, English or Hinglish, and interrupt any time, like a real call. Headphones work best.</p>
+        </div>
+        <div class="seg" id="modes" role="tablist" aria-label="Mode">
+          <button class="on" data-mode="trainer" role="tab"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>Practice call</button>
+          <button data-mode="buyer_qualification" role="tab"><svg viewBox="0 0 24 24"><path d="M21 8 12 3 3 8l9 5 9-5ZM3 8v8l9 5 9-5V8"/></svg>AI agent · buyer</button>
+          <button data-mode="seller_pitch" role="tab"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>AI agent · seller</button>
+        </div>
+      </div>
+
+      <div class="setup" id="setup">
+        <div class="h3"><span id="pickLabel">Choose a supplier</span><span class="mono" id="pickHint"></span></div>
+        <div class="personas" id="personas"></div>
+      </div>
+
+      <div class="call-grid">
+        <div class="card stage-card">
+          <div class="callhead">
+            <div class="avatar" id="avatar">A</div>
+            <div class="who">
+              <div class="t" id="title">Ready when you are</div>
+              <div class="meta"><span class="state-pill" id="status">idle</span><span class="sep">·</span><span class="mono" id="providers"></span></div>
+            </div>
+            <div class="timer" id="timer">00:00</div>
+          </div>
+
+          <div class="stage idle" id="stage">
+            <span class="swing">Move to swing the light</span>
+            <div class="moment" id="moment"><i class="d"></i><span></span></div>
+            <canvas id="orb" aria-hidden="true"></canvas>
+            <div class="caption"><div class="c1" id="cap1">Ready when you are</div><div class="c2" id="cap2">The supplier picks up first. Introduce yourself.</div></div>
+            <div class="levels" aria-hidden="true">
+              <div><label>You</label><span class="vu you" id="vuYou"></span></div>
+              <div><label>AI</label><span class="vu ai" id="vuAi"></span></div>
+            </div>
+          </div>
+
+          <div class="controls">
+            <button class="ctl" id="muteBtn" title="Mute microphone (M)" aria-label="Mute microphone" disabled></button>
+            <button class="call-btn" id="callBtn"><svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2Z"/></svg><span id="callLabel">Start call</span></button>
+            <span class="hint"><kbd>Space</kbd> call · <kbd>M</kbd> mute</span>
+          </div>
+          <div class="transport" id="transport" hidden>
+            <span class="muted">Line</span>
+            <div class="seg" role="tablist" aria-label="How the call is carried">
+              <button type="button" data-t="ws" class="on" title="Raw audio over a WebSocket (TCP)">Internet</button>
+              <button type="button" data-t="webrtc" title="LiveKit: Opus over UDP, jitter buffer, echo cancellation">WebRTC</button>
+            </div>
+            <span class="mono muted" id="transportHint"></span>
+          </div>
+          <form class="phone-call" id="phoneCall" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg>
+            <label for="phoneNum">Or take it on your phone</label>
+            <input id="phoneNum" type="tel" inputmode="tel" autocomplete="tel" placeholder="+91 98xxx xxxxx" required>
+            <button class="btn" id="phoneBtn" type="submit">Call my phone</button>
+            <span class="mono muted" id="phoneMsg" role="status"></span>
+          </form>
+
+          <div class="next-bar hidden" id="nextBar"><span id="nextText"></span></div>
+          <div class="transcript-head conv-head"><h2>Conversation</h2><span class="muted" id="convSub">You said → lead captured</span><span class="mono muted" id="turnCount"></span></div>
+          <div id="transcript"><div class="empty" id="emptyMsg">Pick a supplier above and start the call. The supplier picks up first; introduce yourself.</div></div>
+          <div class="partial" id="partial"></div>
+        </div>
+
+        <div class="rail">
+          <div class="card rail-card">
+            <div class="tabsbar" role="tablist">
+              <button class="on" data-tab="brief" id="tabBrief">Brief</button>
+              <button data-tab="live" id="tabLive"><span id="liveTabLabel">Supplier</span><i class="ping"></i></button>
+              <button data-tab="latency" id="tabLatency">Latency<i class="ping"></i></button>
+              <button data-tab="events" id="tabEvents">Events<span class="count" id="evCount"></span><i class="ping"></i></button>
+            </div>
+            <div class="panel" data-panel="brief" id="briefCard"><div class="brief" id="brief"></div></div>
+            <div class="panel hidden" data-panel="live">
+              <div class="h3"><span id="leadTitle">Supplier mood</span><span class="chip" id="sentiment"></span></div>
+              <div class="call-stats" id="callStats"></div><div id="meters"></div><div class="lead-h" id="leadH"></div><div id="lead"></div>
+            </div>
+            <div class="panel hidden" data-panel="latency">
+              <div class="h3"><span>Voice-to-voice</span><span class="mono" id="latSummary"></span></div>
+              <div id="latency"><div class="panel-empty">Per-turn timings appear after the first reply.</div></div>
+            </div>
+            <div class="panel hidden" data-panel="events"><ul class="timeline" id="events"></ul><div class="panel-empty" id="evEmpty">Turn-taking and safety events show up here during the call.</div></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="scorecard" class="score-wrap hidden"></div>
+    </section>
+
+    <!-- ================= LIBRARY ================= -->
+    <section class="page hidden" id="page-library">
+      <div class="page-head">
+        <div><div class="eyebrow">Review · calls</div><h1>Calls <span class="h1-muted" id="libCount"></span></h1>
+          <p class="lede">Every call titled by what happened: recorded, transcribed, PII-redacted, scored and audited by a second model.</p></div>
+        <div class="head-actions"><a class="btn" href="/api/leads.csv"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>Export CSV</a>
+          <a class="btn primary" href="#/call">Practice a call</a></div>
+      </div>
+      <div class="pills" id="libTabs"></div>
+      <div class="toolbar lib-tools">
+        <label class="search-box"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+          <input type="search" id="libSearch" placeholder="Search words, products, cities, numbers…" autocomplete="off"></label>
+        <div class="seg sm" id="libChannel"></div>
+        <label class="sel-btn"><span>Agent:</span><select id="libAgent" aria-label="Agent"><option value="all">all</option></select></label>
+        <label class="sel-btn"><select id="libPeriod" aria-label="Period"><option value="1">Today</option><option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option><option value="0">All time</option></select></label>
+        <label class="switch"><input type="checkbox" id="showTests">Simulated</label>
+      </div>
+      <div class="lib-layout">
+        <section class="card lib-list" aria-label="Call list"><div id="libGrid"></div>
+          <div class="lib-foot"><span id="libShowing"></span><span class="mono">J / K to move · ↵ to open</span></div></section>
+        <aside class="card lib-peek" id="libPeek" aria-live="polite"></aside>
+      </div>
+    </section>
+
+    <!-- ================= CALL DETAIL ================= -->
+    <section class="page hidden" id="page-detail"></section>
+
+    <!-- ================= SCOREBOARD ================= -->
+    <section class="page hidden" id="page-scoreboard">
+      <div class="page-head">
+        <div><div class="eyebrow" id="sbEyebrow">Measure · scoreboard</div><h1 id="sbHead">Scoreboard</h1><p class="lede">Every real call measured against fixed targets. Phone and browser calls are kept apart, because the phone line is the harder case.</p></div>
+        <div class="sb-controls">
+          <div class="seg" id="sbChannel" role="tablist" aria-label="Channel"><button data-v="all" class="on">All</button><button data-v="phone">Phone</button><button data-v="web">Browser</button></div>
+          <div class="seg" id="sbDays" role="tablist" aria-label="Period"><button data-v="7">7 days</button><button data-v="30" class="on">30 days</button></div>
+        </div>
+      </div>
+      <div class="card sb-hero" id="sbHero"></div>
+      <div class="sb-cards" id="sbCards"></div>
+      <div class="an-two">
+        <section class="card an-sec an-prod" aria-label="By channel"><div class="an-h"><h2>By channel</h2></div><div id="sbByChan"></div></section>
+        <section class="card an-sec" aria-label="Where reply time goes"><div class="an-h"><h2>Where the time goes</h2></div><div id="sbStages2"></div>
+          <span class="cd-note">Tick = budget. Each stage on its own; the line to the ear is only known for turns whose playback the line confirmed.</span></section>
+      </div>
+      <details class="card pad cd-more"><summary>More: every target, the gold set and each call</summary>
+        <div class="kpis" id="sbKpis"></div>
+        <div class="card pad"><div class="h3">Targets<span class="mono" id="sbN"></span></div><div id="sbTargets"></div></div>
+        <div class="card pad" style="margin-top:14px"><div class="h3">Stage medians vs budget</div><div id="sbStages"></div></div>
+        <div class="card pad" style="margin-top:14px"><div class="h3">Gold set<span class="mono" id="sbGoldN"></span></div><div id="sbGold"></div></div>
+        <div class="card table-wrap" style="margin-top:14px" id="sbCalls"></div></details>
+    </section>
+
+    <!-- ================= ANALYTICS ================= -->
+    <section class="page hidden" id="page-analytics">
+      <div class="page-head">
+        <div><div class="eyebrow">Measure · analytics · 30 days</div><h1 id="anHead">Analytics</h1></div>
+        <a class="btn" href="/api/leads.csv"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>Export leads (CSV)</a>
+      </div>
+      <section class="an-sec an-funnel2" aria-label="Funnel"><div class="an-h"><h2>From dial to lead</h2><span id="anFunnelN"></span></div><div id="anFunnel"></div></section>
+      <div class="an-two">
+        <section class="card an-sec" aria-label="When buyers answer"><div class="an-h"><h2>When buyers answer</h2><span id="anBest"></span></div><div id="anHeat"></div></section>
+        <section class="card an-sec" aria-label="Every call"><div class="an-h"><h2>Every call</h2><span class="wk-key"><span><i class="g"></i>lead</span><span><i class="c"></i>no lead</span></span></div><div id="anScatter"></div></section>
+      </div>
+      <section class="card an-sec an-prod" aria-label="By product"><div class="an-h"><h2>By product</h2></div><div id="anProducts"></div></section>
+      <details class="card pad cd-more"><summary>More: totals, calls per day, QA trend, campaigns and A/B tests</summary>
+        <div class="kpis" id="kpis"></div>
+        <div class="two"><div class="card pad"><div class="h3">Calls per day</div><div id="chartDays"></div></div>
+          <div class="card pad"><div class="h3">QA score, last 20 calls</div><div id="chartScores"></div></div></div>
+        <div class="card pad" style="margin-top:14px"><div class="h3">Calls by campaign</div><div id="chartModes"></div></div>
+        <div class="card pad" style="margin-top:14px" id="abCard"></div></details>
+    </section>
+
+    <!-- ================= QUALITY ================= -->
+    <section class="page hidden" id="page-quality">
+      <div class="page-head">
+        <div><div class="eyebrow">Measure · quality · 30 days</div><h1 id="qHead">Quality</h1></div>
+      </div>
+      <section class="card an-sec q-queue2" aria-label="Review queue"><div class="an-h"><h2>Review queue</h2><span>Oldest first · settles the lead and teaches the agent</span></div><div id="qQueue"></div></section>
+      <div class="an-two">
+        <section class="card an-sec" aria-label="Judge scores"><div class="an-h"><h2>Judge scores</h2><span id="qHistSub"></span></div><div id="qHist"></div></section>
+        <section class="card an-sec q-agree" aria-label="Agreement" id="qAgree"></section>
+      </div>
+      <section class="card an-sec" aria-label="Rubric"><div class="an-h"><h2>How Asha behaves</h2><span id="qRubSub"></span></div><div id="qRubric" class="q-rub"></div></section>
+      <details class="card pad cd-more"><summary>More: simulated buyers and the role-play trainer check</summary>
+        <div class="card pad" id="trainerVal" style="margin-bottom:16px"></div>
+        <div class="section-title"><h2>AI agent: buyer calls</h2><span class="hint" id="buyerSub"></span></div>
+        <p class="note" id="qSub"></p>
+        <div class="kpis" id="qKpis"></div>
+        <div class="card pad"><div class="h3">Lead qualification by buyer behaviour</div><div id="chartTraits"></div></div></details>
+    </section>
+
+    <!-- ================= AGENTS ================= -->
+    <section class="page hidden" id="page-agents">
+      <div class="page-head">
+        <div><div class="eyebrow">Build · agents</div><h1>Agents <span class="h1-muted" id="agCount"></span></h1><p class="lede">Every agent is versioned data. Saving creates a new version; calls already running keep theirs, and any version can be restored.</p></div>
+        <button class="btn primary" id="newAgentBtn"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New agent</button>
+      </div>
+      <div id="agentGallery"></div>
+      <div class="agents-grid hidden" id="agentsEdit">
+        <div class="card agent-list" id="agentList"></div>
+        <div class="card pad" id="agentEditor"><div class="empty-state"><b>Select an agent</b>Pick one on the left to see and edit its configuration.</div></div>
+      </div>
+      <div class="section-title"><h2>Phone numbers</h2><span class="hint">Which agent answers which number (used by the phone line)</span></div>
+      <div class="card pad" id="numbers"></div>
+    </section>
+
+    <!-- ================= CONTROL TOWER ================= -->
+    <section class="page hidden" id="page-control">
+      <div class="page-head"><div><div class="eyebrow" id="ctEyebrow">Operate · control tower · live</div><h1 id="ctHead">Control tower</h1></div><span class="live-tag" id="ctUpdated"><i class="dot"></i>Live</span></div>
+      <div class="ct-grid">
+        <section class="card an-sec ct-pipe" aria-label="The call pipeline"><div class="an-h"><h2>A reply, stage by stage</h2><span id="ctPipeSub"></span></div>
+          <div class="pipe" id="ctPipe"></div><div class="ct-acc" id="ctAcc"></div></section>
+        <aside class="ct-side">
+          <section class="card an-sec" aria-label="Capacity"><h2 class="ct-h2">Capacity</h2><div id="ctCap"></div></section>
+          <section class="card an-sec" aria-label="Live calls"><h2 class="ct-h2">On the line</h2><div id="ctLine"></div></section>
+          <section class="card an-sec" aria-label="Alerts"><h2 class="ct-h2">Alerts</h2><div id="ctAlerts"></div></section>
+        </aside>
+      </div>
+      <details class="card pad cd-more"><summary>More: workers, event bus, every alert, providers, compliance and turn-taking</summary>
+      <div class="kpis" id="liveKpis"></div>
+      <div class="two">
+        <div class="card pad"><div class="h3">Call workers<span class="mono" id="liveRole"></span></div><div id="liveWorkers"></div></div>
+        <div class="card pad"><div class="h3">Live calls<span class="chip" id="liveCount"></span></div><div id="liveCalls"></div></div>
+      </div>
+      <div class="two" style="margin-top:14px">
+        <div class="card pad"><div class="h3">Event bus<span class="mono" id="busBackend"></span></div><div id="busLag"></div></div>
+        <div class="card pad"><div class="h3">Alerts</div><div id="liveAlerts"></div></div>
+      </div>
+      <div style="height:14px"></div>
+      <div class="two">
+        <div class="card pad"><div class="h3">Providers</div><div id="ctProviders"></div></div>
+        <div class="card pad"><div class="h3">Compliance</div><div id="ctCompliance"></div></div>
+      </div>
+      <div class="card pad" style="margin-top:14px"><div class="h3">Turn-taking</div><div id="ctTurn"></div></div>
+      </details>
+    </section>
+  </main>
+</div>
+<div class="toasts" id="toasts"></div>
+<div class="tooltip" id="tip"></div>
+<script src="https://cdn.jsdelivr.net/npm/livekit-client@2.9.5/dist/livekit-client.umd.min.js" defer></script>
+<script src="/static/playout.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
