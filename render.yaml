@@ -13,6 +13,10 @@ services:
         value: "on"                      # calls are stored in Postgres; recordings are not kept on the free disk
       - key: DB_POOL_SIZE
         value: "3"
+      - key: LOCAL_TTS_AUTOSTART           # no on-device backup voice (Kokoro) on a small host: it competes with the calls for CPU and memory
+        value: "0"
+      - key: TALKER                        # the local chain minus mlx (Apple-only); same order and models
+        value: sarvam:sarvam-105b-conversations,groq:qwen/qwen3.8-27b,groq:openai/gpt-oss-20b
       - key: DATABASE_URL                # Neon connection string
         sync: false
       - key: DEEPGRAM_API_KEY

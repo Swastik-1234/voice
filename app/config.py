@@ -144,7 +144,8 @@ class Settings:
     llm_hedge_s: float = float(os.getenv("LLM_HEDGE_S", "0.9"))   # talker silent this long -> race the next model (0 = off)
     speculate: bool = os.getenv("SPECULATE", "1") == "1"   # draft the reply on the interim while the STT final is in flight
 
-    calls_dir: Path = field(default_factory=lambda: ROOT / "data" / "calls")
+    # CALLS_DIR: a hosted deploy points this at its persistent disk (the container's own disk is wiped on restart)
+    calls_dir: Path = field(default_factory=lambda: Path(os.getenv("CALLS_DIR", str(ROOT / "data" / "calls"))))
     # --- public deployment ---
     access_code: str = os.getenv("ACCESS_CODE", "")             # set -> every page, API and call needs the code
     call_library: bool = os.getenv("CALL_LIBRARY", "on") == "on"  # off -> recordings/transcripts never served
