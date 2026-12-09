@@ -18,6 +18,18 @@
       "runtimeExecutable": ".venv/bin/uvicorn",
       "runtimeArgs": ["baseline.server:app", "--port", "8770"],
       "port": 8770
+    },
+    {
+      "name": "voice-agent-v2",
+      "runtimeExecutable": ".venv/bin/python",
+      "runtimeArgs": ["scripts/ui_v2.py"],
+      "port": 8766
+    },
+    {
+      "name": "voice-listening-test",
+      "runtimeExecutable": "/usr/bin/python3",
+      "runtimeArgs": ["-m", "http.server", "8790", "--bind", "127.0.0.1", "--directory", "/private/tmp/claude-501/-Users-swastik-indiamart-voice-agent/80cf19c6-8217-41cc-9828-eb82e9e943a6/scratchpad/listen"],
+      "port": 8790
     }
   ]
 }
