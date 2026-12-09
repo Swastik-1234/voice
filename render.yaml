@@ -1,0 +1,39 @@
+# Render Blueprint: the free web service (no card). Keys are set in the Render dashboard (sync: false), never here.
+services:
+  - type: web
+    name: asha-voice
+    runtime: docker
+    plan: free
+    autoDeployTrigger: checksPass        # redeploy only after the GitHub Actions checks pass
+    healthCheckPath: /auth/me
+    envVars:
+      - key: WEB_DIR
+        value: web-v2                    # the redesigned console
+      - key: CALL_LIBRARY
+        value: "on"                      # calls are stored in Postgres; recordings are not kept on the free disk
+      - key: DB_POOL_SIZE
+        value: "3"
+      - key: DATABASE_URL                # Neon connection string
+        sync: false
+      - key: DEEPGRAM_API_KEY
+        sync: false
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: EXOTEL_SID
+        sync: false
+      - key: EXOTEL_API_KEY
+        sync: false
+      - key: EXOTEL_API_TOKEN
+        sync: false
+      - key: EXOTEL_AUTH
+        sync: false
+      - key: EXOTEL_SUBDOMAIN
+        sync: false
+      - key: EXOTEL_FLOW_ID
+        sync: false
+      - key: EXOTEL_CALLER_ID
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true

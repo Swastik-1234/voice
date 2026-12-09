@@ -43,3 +43,14 @@ def test_private_s3_recordings_are_streamed_not_presigned(monkeypatch):
     assert asyncio.run(b.url("calls/x.wav")) is None
     monkeypatch.setenv("S3_PUBLIC_URL", "https://files.example.com")
     assert asyncio.run(b.url("calls/x.wav")).startswith("https://files.example.com/voice-calls/p/calls/x.wav")
+
+
+def test_hosted_postgres_urls_become_asyncpg():
+    from app.platform.db import async_url
+    assert async_url("sqlite+aiosqlite:///x.db") == ("sqlite+aiosqlite:///x.db", {"timeout": 15})
+    url, args = async_url("postgresql://u:p@ep-x-pooler.ap-southeast-1.aws.neon.tech/db?sslmode=require&channel_binding=require")
+    assert url == "postgresql+asyncpg://u:p@ep-x-pooler.ap-southeast-1.aws.neon.tech/db"
+    assert args == {"ssl": "require", "statement_cache_size": 0}
+    url, args = async_url("postgres://u:p@host:5432/db")
+    assert url == "postgresql+asyncpg://u:p@host:5432/db" and args == {}
+    assert async_url("postgresql+asyncpg://u:p@h/db")[0] == "postgresql+asyncpg://u:p@h/db"

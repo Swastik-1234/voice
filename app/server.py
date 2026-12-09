@@ -9,6 +9,7 @@ WebSocket protocol
 from __future__ import annotations
 
 import asyncio
+import os
 import json
 import time
 import logging
@@ -152,7 +153,8 @@ async def auth_setup(request: Request):
     return {"ok": True, "email": u.email}
 
 
-app.mount("/static", StaticFiles(directory=ROOT / "web"), name="static")
+WEB = ROOT / os.getenv("WEB_DIR", "web")        # WEB_DIR=web-v2 serves the redesigned console (the hosted deploy does)
+app.mount("/static", StaticFiles(directory=WEB), name="static")
 
 
 # ROLE=all: this process is gateway + one call worker + the bus consumers. ROLE=gateway: routing only.
@@ -231,7 +233,7 @@ async def probe_providers():
 
 @app.get("/")
 async def index():
-    return FileResponse(ROOT / "web" / "index.html")
+    return FileResponse(WEB / "index.html")
 
 
 @app.get("/api/modes")
@@ -252,7 +254,7 @@ REAL_DIR = ROOT / "data" / "asr" / "real"
 
 @app.get("/record")
 async def record_page():
-    return FileResponse(ROOT / "web" / "record.html")
+    return FileResponse(WEB / "record.html")
 
 
 @app.get("/api/asr-test/sentences")

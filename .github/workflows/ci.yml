@@ -1,0 +1,25 @@
+# Tests on every push and pull request; the Docker image must build. Render redeploys from GitHub on its own
+# once these pass on the deployed branch (Render: "Auto-Deploy: After CI checks pass").
+name: ci
+on:
+  push:
+  pull_request:
+concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13", cache: pip }
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsndfile1
+      - run: pip install -r requirements.txt pytest
+      - name: Tests (offline: no provider keys in CI)
+        run: python -m pytest -q -p no:cacheprovider
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t asha-voice .

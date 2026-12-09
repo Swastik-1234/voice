@@ -50,3 +50,16 @@ data/.secret_key
 # LiveKit dev keys (scripts/livekit_dev.sh)
 deploy/livekit/keys.env
 data/netlab/
+
+# local experiment outputs and training data (regenerable; may hold transcripts of real calls)
+data/eval/
+data/persona_train/
+data/train_v3/
+data/kaggle/asha-sft-v3/
+data/kaggle/asr-v2-rerun/
+data/kaggle/asr-v3/
+data/kaggle/persona-gen/
+data/kaggle/persona-gen-run/
+data/gym/2026120*/
+data/gym/judge_variance_before.json
+data/asr/voice_retake_*.json

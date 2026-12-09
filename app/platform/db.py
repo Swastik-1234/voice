@@ -7,6 +7,7 @@ write rows, so a slow or unavailable database cannot slow down a live call.
 from __future__ import annotations
 
 import time
+import os
 import uuid
 from contextlib import asynccontextmanager
 
@@ -220,11 +221,31 @@ _engine = None
 _sessionmaker: async_sessionmaker | None = None
 
 
+def async_url(url: str) -> tuple[str, dict]:
+    """A hosted Postgres URL (Neon, Render: postgres://... or postgresql://...?sslmode=require) in the form asyncpg
+    takes, plus its connect args. sslmode/channel_binding are libpq options asyncpg rejects; TLS becomes ssl=require.
+    A pgbouncer pooler (Neon's "-pooler" host) cannot keep prepared statements, so asyncpg's cache is turned off."""
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+    if url.startswith("sqlite"):
+        return url, {"timeout": 15}
+    u = urlsplit(url)
+    scheme = "postgresql+asyncpg" if u.scheme in ("postgres", "postgresql") else u.scheme
+    q = dict(parse_qsl(u.query))
+    args: dict = {}
+    if q.pop("sslmode", None) in ("require", "verify-ca", "verify-full", "prefer") or q.pop("ssl", None) in ("require", "true"):
+        args["ssl"] = "require"
+    q.pop("channel_binding", None)
+    if "-pooler" in (u.hostname or ""):
+        args["statement_cache_size"] = 0
+    return urlunsplit((scheme, u.netloc, u.path, urlencode(q), u.fragment)), args
+
+
 def engine():
     global _engine, _sessionmaker
     if _engine is None:
-        url = settings.database_url
-        kw = {"connect_args": {"timeout": 15}} if url.startswith("sqlite") else {"pool_size": 10, "max_overflow": 20, "pool_pre_ping": True}
+        url, args = async_url(settings.database_url)
+        pool = int(os.getenv("DB_POOL_SIZE", "10"))
+        kw = {"connect_args": args} if url.startswith("sqlite") else {"connect_args": args, "pool_size": pool, "max_overflow": pool * 2, "pool_pre_ping": True}
         _engine = create_async_engine(url, **kw)
         _sessionmaker = async_sessionmaker(_engine, expire_on_commit=False)
     return _engine
